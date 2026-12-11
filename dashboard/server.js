@@ -90,6 +90,40 @@ if (PR_POLL_MS > 0) {
   });
 } else console.log('PR poller: disabled (ERGON_PR_POLL_SEC=0)');
 
+// ---- Needs-you notifications --------------------------------------------------------------------
+// Every 20s (and after each PR poll) work out what newly needs the user for each unfinished run and send a desktop
+// toast once per transition: an approval gate, a blocked or failed stage, a PR approved, changes requested, checks
+// failing, or merged. The first pass after startup only records the current state, so restarting the dashboard does
+// not replay old events. ERGON_NOTIFY=0 disables (see lib/notify.js).
+const { notify } = require('../lib/notify');
+const attnSeen = new Map(); // key -> Set of attention ids already announced
+function attention(s, ps) {
+  const out = new Map();
+  for (const [n, g] of Object.entries(s.gates || {})) if (g.status === 'requested') out.set(`gate:${n}`, `Approval needed: ${n} gate`);
+  for (const [n, st] of Object.entries(s.stages || {})) if (st.status === 'blocked' || st.status === 'failed') out.set(`stage:${n}:${st.status}`, `${n} ${st.status}${st.note ? ': ' + st.note : ''}`);
+  const prs = [...Object.entries(s.meta?.prs || {}).map(([r, p]) => [r, p]), ...(s.meta?.followups || []).map((f) => [`${f.repo} follow-up`, f])];
+  for (const [label, p] of prs) {
+    const id = `${p.slug || label}#${p.number}`, x = ps?.prs?.[id];
+    if (p.state === 'merged') { out.set(`pr:${id}:merged`, `${label} #${p.number} merged`); continue; }
+    if (p.state === 'closed' || !x) continue;
+    if (x.review === 'APPROVED') out.set(`pr:${id}:approved`, `${label} #${p.number} approved`);
+    if (x.review === 'CHANGES_REQUESTED') out.set(`pr:${id}:changes`, `${label} #${p.number}: changes requested`);
+    if (x.checks && x.checks.fail > 0) out.set(`pr:${id}:checks`, `${label} #${p.number}: ${x.checks.fail} check(s) failing`);
+  }
+  return out;
+}
+function notifyTick() {
+  const first = attnSeen.size === 0 && !notifyTick.primed; notifyTick.primed = true;
+  for (const s of listRuns()) {
+    const open = s.status !== 'done' || (s.meta?.followups || []).some((f) => f.state === 'open');
+    if (!open) { attnSeen.delete(s.key); continue; }
+    const cur = attention(s, readJson(path.join(RUNS, s.key, 'prstatus.json'), null)), seen = attnSeen.get(s.key) || new Set();
+    for (const [id, msg] of cur) if (!seen.has(id) && !first) notify(`Ergon: ${s.key}`, msg);
+    attnSeen.set(s.key, new Set(cur.keys()));   // an item that clears and returns is announced again
+  }
+}
+setTimeout(notifyTick, 3000).unref(); setInterval(notifyTick, Number(process.env.ERGON_NOTIFY_SEC || 20) * 1000).unref();
+
 // ---- Live agent activity -------------------------------------------------------------------
 // Read-only view of what each sub-agent is doing, built from the transcripts Claude Code already writes to
 // <TRANSCRIPTS>/<project>/<session>/subagents/agent-<id>.jsonl. A transcript belongs to a run when its first

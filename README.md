@@ -19,6 +19,7 @@ ergon dashboard            # http://localhost:3040 (also auto-started by the ski
 ergon pr KEY REPO URL N --followup --note "why"   # record a follow-up PR on an existing (even finished) run
 ergon followups KEY --refresh   # list follow-up PRs and refresh their state from GitHub
 ergon open                 # start the dashboard if needed (detached) and open it in the browser
+ergon push KEY REPO        # push a ticket branch: right credentials per remote, never forced, never the default branch, tested-SHA gate
 # Windows (WSL): install.sh creates an "Ergon" shortcut on the Desktop; double-click it to start the dashboard and open it
 /ergon CORE-1234    # in Claude Code; re-run the same command to resume
 ```
@@ -38,6 +39,7 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
 
 ## Dashboard: real-time and Jira
 
+- The server sends a desktop notification (a Windows toast on WSL, `osascript` on macOS, `notify-send` on Linux) when something newly needs you: an approval gate, a blocked or failed stage, a PR approved, changes requested, checks failing, or a merge. It announces each transition once and stays quiet on startup. `ERGON_NOTIFY=0` turns it off.
 - Two pages. **Home** (`#/`) explains how to start a task from Claude Code (nothing is started from the dashboard) and lists only what is in progress: unfinished runs, plus finished runs with an open follow-up PR, each with its stage, PRs and anything that needs you. **Runs** (`#/runs/KEY`) is the full detail of one run, with chips for in-progress runs and a History dropdown for finished ones.
 - The dashboard server polls GitHub through `gh` every 3 minutes (`ERGON_PR_POLL_SEC`, `0` disables) for each open PR of an unfinished run and shows review state, check results and conflicts on the PR chips. It caches that in `<run>/prstatus.json` and refreshes open follow-up PRs through `ergon followups KEY --refresh`, so a merged follow-up flips without anyone running a command. `state.json` is still written only by `ergon`.
 
@@ -59,3 +61,7 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
 - PR watching and PR creation are GitHub only for now.
 - The Jira project key for SSP is assumed to be `SSP`.
 - `ergon watch-pr` was syntax-checked but not yet run against a live PR; the first real run is the real test.
+
+## Tests
+
+`node --test tests/ergon.test.js` runs the CLI gates (plan and test gates, the local-stack rule, follow-up PRs, push refusals) in a scratch `ERGON_HOME`. No network and no real remotes.

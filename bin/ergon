@@ -470,9 +470,20 @@ const COMMANDS = {
 
 const [cmd, ...rest] = process.argv.slice(2);
 const { pos, opt } = parseArgs(rest);
-if (!cmd || !COMMANDS[cmd]) {
-  console.log(`ergon <command>\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
-  process.exit(cmd ? 1 : 0);
+if (!cmd || cmd === 'help' || cmd === '--help' || !COMMANDS[cmd]) {
+  const all = rest.includes('--all') || cmd === '--all';
+  if (cmd && cmd !== 'help' && cmd !== '--help' && cmd !== '--all') console.error(`ergon: unknown command '${cmd}'\n`);
+  console.log(`ergon: run Jira tickets end to end from Claude Code (type /ergon CORE-1234 there).
+
+Use these yourself:
+  ergon open                 start the dashboard if needed and open it in the browser
+  ergon list                 list runs and their stage
+  ergon show KEY             full state of one run (JSON)
+
+Used by the /ergon skill and its agents; you rarely need them:
+  ergon help --all           list every command`);
+  if (all) console.log(`\nAll commands:\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
+  process.exit(cmd && !['help', '--help', '--all'].includes(cmd) ? 1 : 0);
 }
 const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push']);
 const gateWait = cmd === 'gate' && pos[2] === 'wait';
