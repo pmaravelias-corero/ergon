@@ -38,6 +38,8 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
 
 ## Dashboard: real-time and Jira
 
+- Two pages. **Home** (`#/`) explains how to start a task from Claude Code (nothing is started from the dashboard) and lists only what is in progress: unfinished runs, plus finished runs with an open follow-up PR, each with its stage, PRs and anything that needs you. **Runs** (`#/runs/KEY`) is the full detail of one run, with chips for in-progress runs and a History dropdown for finished ones.
+
 - Live updates over server-sent events (file watcher), with a slow poll as fallback. Header shows live/reconnecting.
 - Sub-agents report milestones with `ergon progress KEY <stage> [--repo R] [--pct N] "msg"`; the dashboard shows them on running stages.
 - `state.json` writes are serialized by a lock (`lib/lock.js`), so parallel per-repo agents and the dashboard cannot lose updates.

@@ -82,13 +82,39 @@
   .live { color:var(--running); } .idle { color:var(--mute); }
   .ms { font-size:12px; color:var(--mute); } .ms b { font-weight:400; margin-right:6px; }
   details.events summary { cursor:pointer; color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+  /* routing + home */
+  nav { display:flex; gap:4px; margin-left:8px; } nav a { padding:5px 12px; border-radius:8px; color:var(--mute); text-decoration:none; font-size:13px; }
+  nav a:hover { color:var(--ink); } nav a.on { background:var(--card); color:var(--ink); border:1px solid var(--line); padding:4px 11px; }
+  [hidden] { display:none !important; }
+  .home { display:grid; gap:16px; }
+  .start { display:grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap:22px; }
+  @media (max-width: 1000px) { .start { grid-template-columns: 1fr; } }
+  .start h3 { font-size:15px; margin:0 0 4px; } .start p { margin:4px 0 10px; color:var(--mute); }
+  .step { display:flex; gap:12px; margin:12px 0; } .step .n { flex:none; width:24px; height:24px; border-radius:50%; background:var(--running); color:#fff; font-size:12px; font-weight:600; display:flex; align-items:center; justify-content:center; margin-top:2px; }
+  .step .t { flex:1; min-width:0; } .step .t b { display:block; margin-bottom:4px; }
+  .cmd { display:flex; align-items:center; gap:8px; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px 6px 6px 12px; font:13px ui-monospace,monospace; margin:4px 0; }
+  .cmd code { flex:1; overflow:auto; white-space:nowrap; } .cmd button { padding:2px 10px; font-size:12px; }
+  .flow { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 12px; } .flow span { font-size:12px; padding:2px 10px; border:1px solid var(--line); border-radius:99px; color:var(--mute); }
+  .flow span.you { border-color:var(--blocked); color:var(--blocked); }
+  .ref td:first-child { white-space:nowrap; width:1%; padding-right:16px; } .ref code { font:12px ui-monospace,monospace; }
+  .cards { display:grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap:12px; }
+  .card { cursor:pointer; } .card:hover { border-color:var(--running); }
+  .card .attn { margin-top:8px; font-size:12px; color:var(--blocked); } .card .attn div { margin:2px 0; }
+  .none { color:var(--mute); padding:6px 0; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .chip { padding:4px 12px; border:1px solid var(--line); border-radius:99px; background:var(--card); color:var(--ink); text-decoration:none; font-size:13px; }
+  .chip.on { border-color:var(--running); } .chip .badge { margin-left:6px; font-size:10px; }
+  .bar .hist { margin-left:auto; }
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><div id="status" class="status"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a></nav><div id="status" class="status"></div></header>
 <main>
-  <section id="list" class="runs"></section>
-  <section id="detail"><div class="empty">Select a run.</div></section>
+  <section id="home" class="home"></section>
+  <section id="runsview" hidden>
+    <div id="list" class="bar"></div>
+    <section id="detail"></section>
+  </section>
 </main>
 <script>
 const STAGES = ['intake','analyze','locate','plan','implement','test','pr','feedback','resolve'];
@@ -129,24 +155,92 @@ function pipe(s, labels) {
   return `<div class="pipe">${STAGES.map(x => `<i class="${s.stages[x].status}" title="${x}: ${s.stages[x].status}"></i>`).join('')}</div>` +
     (labels ? `<div class="labels">${STAGES.map(x => `<span>${x}</span>`).join('')}</div>` : '');
 }
-// The summary panel already shows the selected run, so the list is only a History selector: hidden when there is
-// one run, otherwise a dropdown with in-progress runs first and finished ones below.
+// ---- routing: #/ is Home, #/runs[/KEY] is the run view
+let view = 'home', allRuns = [];
+const KEYRE = /^[A-Z][A-Z0-9]+-\d+$/;
+const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : 'home', key: KEYRE.test(k || '') ? k : null }; };
 const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
+const openFollowups = (r) => (r.meta?.followups || []).filter(f => f.state === 'open');
+// In progress = anything not finished, plus a finished run that still has an open follow-up PR.
+const inProgress = (r) => r.status !== 'done' || openFollowups(r).length > 0;
+function resetRunState() { art = null; lastDetail = null; lastAct = null; lastListSig = null; agentsHtml = ''; artCache = { name: null, text: '' }; curDetail = null; document.getElementById('detail').innerHTML = ''; }
+function applyRoute() {
+  const r = route(); view = r.view;
+  if (view === 'runs') { if (r.key !== sel) { sel = r.key; resetRunState(); } } else { sel = null; curDetail = null; lastHome = null; }
+  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs';
+  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : '';
+  setStamp(); refresh();
+}
+
+// ---- runs view: chips for runs in progress, History dropdown for finished ones
 let lastListSig = null;
-function pickDefault(runs) { return (runs.find(r => ACTIVE.has(r.status)) || runs[0]).key; }
 function renderList(runs) {
   const el = document.getElementById('list');
-  if (!runs.length) { el.innerHTML = ''; document.getElementById('detail').innerHTML = '<div class="empty">No runs yet. Start one with <code>/ergon CORE-123</code>.</div>'; return; }
-  if (runs.length === 1) { el.innerHTML = ''; lastListSig = null; return; }
-  const sig = JSON.stringify([sel, runs.map(r => [r.key, r.status, r.title, r.updated])]);
+  const sig = JSON.stringify([sel, runs.map(r => [r.key, r.status, r.title, r.updated, openFollowups(r).length])]);
   if (sig === lastListSig || document.activeElement?.id === 'runsel') return; // do not close the dropdown while it is in use
   lastListSig = sig;
-  const opt = (r) => `<option value="${esc(r.key)}" ${r.key===sel?'selected':''}>${esc(r.key)} \u00b7 ${esc(r.status)} \u00b7 ${esc(new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' }))} \u00b7 ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' \u00b7 +' + r.meta.followups.length + ' follow-up PR' + (r.meta.followups.length > 1 ? 's' : '') : ''}</option>`;
-  const act = runs.filter(r => ACTIVE.has(r.status)), fin = runs.filter(r => !ACTIVE.has(r.status));
-  el.innerHTML = `<label class="hist">History <select id="runsel">
-    ${act.length ? `<optgroup label="In progress">${act.map(opt).join('')}</optgroup>` : ''}
-    ${fin.length ? `<optgroup label="Finished">${fin.map(opt).join('')}</optgroup>` : ''}</select></label>`;
-  document.getElementById('runsel').onchange = (e) => { sel = e.target.value; art = null; lastDetail = null; lastAct = null; lastListSig = null; agentsHtml = ''; artCache = { name: null, text: '' }; refresh(); };
+  const act = runs.filter(inProgress), fin = runs.filter(r => !inProgress(r));
+  const chips = act.map(r => `<a class="chip ${r.key === sel ? 'on' : ''}" href="#/runs/${esc(r.key)}">${esc(r.key)}<span class="badge s-${esc(r.status)}">${esc(r.status)}</span></a>`).join('');
+  const opt = (r) => `<option value="${esc(r.key)}" ${r.key === sel ? 'selected' : ''}>${esc(r.key)} · ${esc(new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' }))} · ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' · +' + r.meta.followups.length + ' follow-up' : ''}</option>`;
+  const hist = fin.length ? `<label class="hist">History <select id="runsel"><option value="" ${fin.some(r => r.key === sel) ? '' : 'selected'}>Finished runs (${fin.length})</option>${fin.map(opt).join('')}</select></label>` : '';
+  el.innerHTML = (chips || '<span class="none">No run in progress.</span>') + hist;
+  const sl = document.getElementById('runsel'); if (sl) sl.onchange = (e) => { if (e.target.value) location.hash = '#/runs/' + e.target.value; };
+}
+
+// ---- home: how to start a task, and what is in progress
+const cmd = (t) => `<div class="cmd"><code>${esc(t)}</code><button data-copy="${esc(t)}">Copy</button></div>`;
+const START = `
+<div class="panel start">
+  <div>
+    <h3>Start a new task</h3>
+    <p>Ergon runs inside Claude Code. Nothing is started from this page; it only shows what is happening.</p>
+    <div class="step"><div class="n">1</div><div class="t"><b>Open Claude Code in your projects folder</b>${cmd('cd ~/Projects && claude')}</div></div>
+    <div class="step"><div class="n">2</div><div class="t"><b>Run Ergon with the Jira ticket key</b>${cmd('/ergon CORE-1234')}
+      <span style="color:var(--mute)">Resumes automatically if the ticket already has a run.</span></div></div>
+    <div class="step"><div class="n">3</div><div class="t"><b>Answer when it asks, then review and merge the PR</b>
+      <div class="flow"><span>intake</span><span>analyze</span><span>locate</span><span>plan</span><span class="you">you approve the plan</span><span>implement</span><span>test</span><span>PR</span><span class="you">you review and merge</span><span>resolve Jira</span></div>
+      <span style="color:var(--mute)">Ergon never merges. After the merge it resolves the ticket and cleans up.</span></div></div>
+  </div>
+  <div>
+    <h3>Quick reference</h3>
+    <table class="ref">
+      <tr><td><code>/ergon CORE-1234</code></td><td>start, or resume a run</td></tr>
+      <tr><td><code>/ergon status</code></td><td>list runs</td></tr>
+      <tr><td><code>ergon open</code></td><td>open this dashboard from a terminal</td></tr>
+      <tr><td><code>ergon pr KEY REPO URL N --followup</code></td><td>record a follow-up PR on a run, even a finished one</td></tr>
+      <tr><td><code>ergon followups KEY --refresh</code></td><td>update follow-up PR states from GitHub</td></tr>
+    </table>
+    <p style="margin-top:12px">Pages: <b>Home</b> (this page, what needs you) and <b>Runs</b> (full detail of one run, with History for finished ones).</p>
+  </div>
+</div>`;
+let lastHome = null;
+function stageNow(s) { return STAGES.find(x => s.stages[x].status === 'running') || STAGES.find(x => s.stages[x].status !== 'done') || 'resolve'; }
+function card(r, d) {
+  const s = d?.state || r, attn = [];
+  Object.entries(s.gates || {}).filter(([, g]) => g.status === 'requested').forEach(([n]) => attn.push(`Approval needed: ${esc(n)} gate`));
+  STAGES.filter(x => ['blocked', 'failed'].includes(s.stages[x].status)).forEach(x => attn.push(`${esc(x)} ${esc(s.stages[x].status)}${s.stages[x].note ? ': ' + esc(clip(s.stages[x].note, 90)) : ''}`));
+  const prs = Object.entries(s.meta.prs || {});
+  if (d && prs.some(([, p]) => p.state === 'open') && ACTIVE.has(s.status)) attn.push(d.watch?.active ? '' : `Not watching PRs. Resume with /ergon ${esc(s.key)}`);
+  const m = mismatch(s); if (m) attn.push(esc(m));
+  const fl = (s.meta.followups || []).map(f => `<span>Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state === 'merged' ? 'done' : f.state === 'closed' ? 'failed' : 'running'}">${esc(f.state)}</span></span>`).join('');
+  const pl = prs.map(([n, p]) => `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(n)} #${esc(p.number)}</a> <span class="badge s-${p.state === 'merged' ? 'done' : p.state === 'closed' ? 'failed' : 'running'}">${esc(p.state)}</span></span>`).join('');
+  const done = s.status === 'done';
+  return `<div class="panel card" data-key="${esc(s.key)}">
+    <div class="row"><span class="title"><span class="key">${esc(s.key)}</span> ${esc(clip(s.title, 70))}</span><span class="badge s-${esc(s.status)}">${esc(done ? 'follow-up open' : s.status)}</span></div>
+    ${done ? '' : pipe(s, true)}
+    <div class="meta">${done ? '' : `<span>stage: ${esc(stageNow(s))}</span>`}${pl}${fl}${d?.watch?.active ? `<span class="live">watching PRs</span>` : ''}<span>${esc(ago(s.updated))}</span></div>
+    ${attn.filter(Boolean).length ? `<div class="attn">${attn.filter(Boolean).map(a => `<div>${a}</div>`).join('')}</div>` : ''}</div>`;
+}
+async function renderHome(runs) {
+  const act = runs.filter(inProgress), fin = runs.length - act.length;
+  const details = await Promise.all(act.map(r => get('/api/runs/' + r.key).catch(() => null)));
+  const html = START + `<div><h2>In progress</h2>${act.length ? `<div class="cards">${act.map((r, i) => card(r, details[i])).join('')}</div>` : '<div class="panel none">Nothing in progress. Start a task from the steps above.</div>'}
+    ${fin ? `<p class="none">${fin} finished run${fin > 1 ? 's' : ''}. <a href="#/runs">Browse history</a></p>` : ''}</div>`;
+  const sig = JSON.stringify([act.map((r, i) => [r.updated, details[i]?.watch?.active, details[i]?.state.jira?.synced, (r.meta.followups || []).map(f => f.state)]), fin]);
+  if (sig === lastHome) return; lastHome = sig;
+  const el = document.getElementById('home'); el.innerHTML = html;
+  el.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copy); const o = b.textContent; b.textContent = 'Copied'; setTimeout(() => b.textContent = o, 1200); });
+  el.querySelectorAll('.card').forEach(c => c.onclick = (e) => { if (!e.target.closest('a')) location.hash = '#/runs/' + c.dataset.key; });
 }
 let agentsHtml = '', artCache = { name: null, text: '' }, artRaw = !!localStorage.getItem('ergon.artRaw');
 function paintArt(el) { if (!el) return; el.className = artRaw ? 'raw' : 'md'; if (artRaw) el.textContent = artCache.text; else el.innerHTML = md(artCache.text); }
@@ -305,8 +399,15 @@ async function gate(name, decision) {
 }
 async function refresh() {
   try {
-    const runs = await get('/api/runs');
-    if (!sel && runs.length) sel = pickDefault(runs);
+    const runs = await get('/api/runs'); allRuns = runs;
+    if (view === 'home') { await renderHome(runs); setStamp(); return; }
+    if (!sel) {
+      const first = runs.find(inProgress);
+      if (first) { location.replace('#/runs/' + first.key); return; }   // hashchange re-enters refresh
+      renderList(runs);
+      document.getElementById('detail').innerHTML = '<div class="empty">No run in progress. Pick one from History, or start a task from <a href="#/">Home</a>.</div>';
+      setStamp(); return;
+    }
     renderList(runs);
     if (sel) {
       const d = await get('/api/runs/' + sel); curDetail = d;
@@ -341,9 +442,10 @@ function setStamp(state) {
   const html = chips.join('');
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
 }
-refresh(); connect();
+window.onhashchange = applyRoute;
+applyRoute(); connect();
 setInterval(refresh, 15000);                    // safety net if the stream stalls
-setInterval(() => { lastDetail = null; refresh(); }, 30000); // re-render so "synced N min ago" ticks
+setInterval(() => { lastDetail = null; lastHome = null; refresh(); }, 30000); // re-render so "synced N min ago" ticks
 </script>
 </body>
 </html>
