@@ -1,0 +1,275 @@
+// ergon dashboard: read-only view of run state, plus plan-gate approval. Localhost only.
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const HOME = process.env.ERGON_HOME || path.join(os.homedir(), '.ergon');
+const RUNS = path.join(HOME, 'runs');
+const PORT = Number(process.env.PORT || 3040);
+const HOST = '127.0.0.1';
+const { withLock } = require('../lib/lock');
+const KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/;
+
+const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
+const send = (res, code, body, type = 'application/json') => {
+  res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.end(typeof body === 'string' ? body : JSON.stringify(body));
+};
+
+function listRuns() {
+  if (!fs.existsSync(RUNS)) return [];
+  return fs.readdirSync(RUNS).filter((k) => KEY_RE.test(k))
+    .map((k) => readJson(path.join(RUNS, k, 'state.json'), null)).filter(Boolean)
+    .sort((a, b) => (b.updated || '').localeCompare(a.updated || ''));
+}
+
+function detail(key) {
+  const dir = path.join(RUNS, key);
+  const state = readJson(path.join(dir, 'state.json'), null);
+  if (!state) return null;
+  let events = [];
+  try { events = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none yet */ }
+  const adir = path.join(dir, 'artifacts');
+  const artifacts = fs.existsSync(adir) ? fs.readdirSync(adir).filter((f) => !f.startsWith('.')).sort() : [];
+  return { state, events: events.slice(-200), artifacts, watch: watchStatus(dir) };
+}
+
+// Is an `ergon watch-pr` process really alive for this run? Heartbeat file plus a pid and freshness check,
+// so a watcher that died with its session does not look active.
+function watchStatus(dir) {
+  const w = readJson(path.join(dir, 'watch.json'), null);
+  if (!w) return { active: false };
+  let alive = true; try { process.kill(w.pid, 0); } catch (e) { alive = e.code === 'EPERM'; }
+  const fresh = Date.now() - new Date(w.last_poll).getTime() < (Number(w.interval) || 60) * 3000 + 30000;
+  return alive && fresh ? { active: true, last_poll: w.last_poll, interval: w.interval } : { active: false };
+}
+
+// ---- Live agent activity -------------------------------------------------------------------
+// Read-only view of what each sub-agent is doing, built from the transcripts Claude Code already writes to
+// <TRANSCRIPTS>/<project>/<session>/subagents/agent-<id>.jsonl. A transcript belongs to a run when its first
+// prompt contains `KEY=<ticket key>` (every stage prompt carries it). Only tool calls (name plus a short,
+// redacted summary) and the agent's own messages are exposed: never thinking blocks or tool output.
+const TRANSCRIPTS = process.env.ERGON_TRANSCRIPTS || path.join(os.homedir(), '.claude', 'projects');
+const ACTIVITY_MAX_AGE_MS = 7 * 86400 * 1000;
+const homeRe = new RegExp(os.homedir().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+const SECRET_RES = [/gh[pousr]_[A-Za-z0-9]{20,}/g, /github_pat_[A-Za-z0-9_]{20,}/g, /(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{12,}/gi,
+  /((?:pass(?:word|phrase)?|token|secret|api[_-]?key)\s*[=:]\s*)\S+/gi, /(-pass\s+pass:)\S+/gi, /AKIA[0-9A-Z]{16}/g];
+const redact = (s) => SECRET_RES.reduce((a, re) => a.replace(re, (m, p1) => (p1 ? p1 : '') + '[redacted]'), String(s)).replace(homeRe, '~');
+const clip = (s, n) => { s = String(s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+
+function summarize(name, input) {
+  input = input || {};
+  const target = input.file_path || input.path || input.notebook_path;
+  if (target) return clip(redact(target), 200);
+  if (name === 'Bash') return clip(redact(input.description ? `${input.description}: ${input.command}` : input.command || ''), 240);
+  if (name === 'Grep' || name === 'Glob') return clip(redact(`${input.pattern || ''}${input.path ? ' in ' + input.path : ''}`), 200);
+  if (name === 'Agent') return clip(redact(input.description || ''), 200);
+  return '';
+}
+
+const tcache = new Map(); // file -> { size, mtime, key, agent, items }
+function parseTranscript(file, st) {
+  const c = tcache.get(file);
+  if (c && c.size === st.size) return c;
+  let lines;
+  try { lines = fs.readFileSync(file, 'utf8').split('\n'); } catch { return c || null; }
+  const meta = readJson(file.replace(/\.jsonl$/, '.meta.json'), {});
+  let key = null; const items = [];
+  for (const l of lines) {
+    if (!l) continue;
+    let d; try { d = JSON.parse(l); } catch { continue; } // a half-written last line is picked up next time
+    const msg = d.message;
+    if (!msg || (d.type !== 'user' && d.type !== 'assistant')) continue;
+    if (!key && d.type === 'user') {
+      const text = typeof msg.content === 'string' ? msg.content : (msg.content || []).map((b) => b.text || '').join(' ');
+      const m = text.match(/\bKEY=([A-Z][A-Z0-9]+-\d+)/); if (m) key = m[1];
+    }
+    if (d.type !== 'assistant' || !Array.isArray(msg.content)) continue;
+    for (const b of msg.content) {
+      if (b.type === 'tool_use') {
+        const inp = b.input || {};
+        items.push({ t: d.timestamp, kind: 'tool', tool: b.name, text: summarize(b.name, inp),
+          file: inp.file_path || inp.notebook_path || undefined,
+          cmd: b.name === 'Bash' ? String(inp.command || '').slice(0, 2000) : undefined }); // raw command stays server-side; only verbs and files derived from it are exposed
+      }
+      else if (b.type === 'text' && b.text && b.text.trim()) items.push({ t: d.timestamp, kind: 'say', text: clip(redact(b.text), 400) });
+    }
+  }
+  const rec = { size: st.size, mtime: st.mtimeMs, key, agent: meta.agentType || 'agent', desc: meta.description || '', id: path.basename(file, '.jsonl').replace(/^agent-/, ''), items };
+  tcache.set(file, rec);
+  return rec;
+}
+
+function transcriptFiles() {
+  const out = [];
+  let projects; try { projects = fs.readdirSync(TRANSCRIPTS); } catch { return out; }
+  for (const p of projects) {
+    let sessions; try { sessions = fs.readdirSync(path.join(TRANSCRIPTS, p), { withFileTypes: true }); } catch { continue; }
+    for (const s of sessions) {
+      if (!s.isDirectory()) continue;
+      const dir = path.join(TRANSCRIPTS, p, s.name, 'subagents');
+      let files; try { files = fs.readdirSync(dir); } catch { continue; }
+      for (const f of files) if (/^agent-[\w-]+\.jsonl$/.test(f)) out.push(path.join(dir, f));
+    }
+  }
+  return out;
+}
+
+// Heredoc bodies are file content, not commands: drop them before looking at what was run.
+const stripHeredocs = (cmd) => String(cmd).replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|$)/g, ' ');
+// Tools worth naming in the summary; everything else (cat, ls, cd, tail, ...) is plumbing.
+const KNOWN_VERBS = new Set(['git', 'gh', 'npm', 'npx', 'pnpm', 'yarn', 'node', 'mvn', 'mvnw', 'docker', 'curl', 'ergon', 'jf', 'python', 'python3', 'make', 'go', 'helm', 'java', 'kubectl', 'tsc', 'eslint', 'vitest']);
+function commandVerbs(cmd) {
+  const out = new Set();
+  for (const seg of stripHeredocs(cmd).split(/&&|\|\||;|\n|\|/)) {
+    const tok = seg.trim().split(/\s+/).find((t) => t && !/^\w+=/.test(t) && !/^[(){]/.test(t));
+    const v = tok ? tok.replace(/^.*\//, '').replace(/[^\w.-]/g, '') : '';
+    if (KNOWN_VERBS.has(v)) out.add(v);
+  }
+  return out;
+}
+// Files an agent wrote through shell redirects or heredocs (`cat > file <<EOF`), since not everything goes through Edit/Write.
+function redirectTargets(cmd) {
+  const out = new Set();
+  for (const m of stripHeredocs(String(cmd).replace(/<<-?\s*(['"]?)(\w+)\1/g, ' $&')).matchAll(/(?:^|[\s;&])\d?>>?\s*(["']?)([^\s&|;<>()"']+)\1/g)) {
+    const f = m[2];
+    if (!f || f.startsWith('/dev/') || /[$`*]/.test(f) || /^[-\d]/.test(f)) continue;
+    out.add(f.replace(/^.*[\\/]/, ''));
+  }
+  return out;
+}
+
+// Condensed per-agent history for the dashboard: what each agent touched and how much it did, not each command.
+function condense(r, st) {
+  const tools = {}, verbs = {}, edited = new Set(), notes = [];
+  for (const it of r.items) {
+    if (it.kind === 'say') { notes.push({ t: it.t, text: it.text }); continue; }
+    tools[it.tool] = (tools[it.tool] || 0) + 1;
+    if ((it.tool === 'Edit' || it.tool === 'Write' || it.tool === 'NotebookEdit') && it.file) edited.add(it.file.replace(/^.*[\\/]/, ''));
+    if (it.tool === 'Bash' && it.cmd) {
+      for (const v of commandVerbs(it.cmd)) verbs[v] = (verbs[v] || 0) + 1;
+      for (const f of redirectTargets(it.cmd)) edited.add(f);
+    }
+  }
+  const real = r.items.filter((i) => i.tool !== 'SubagentHandback');
+  const last = real[real.length - 1];
+  return {
+    id: r.id, agent: r.agent, desc: r.desc,
+    start: r.items[0]?.t || null, end: new Date(st.mtimeMs).toISOString(),
+    reads: (tools.Read || 0) + (tools.Grep || 0) + (tools.Glob || 0),
+    commands: tools.Bash || 0,
+    verbs: Object.entries(verbs).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([v, n]) => `${v} ${n}`),
+    edited: [...edited],
+    notes: notes.slice(-3),
+    last: last ? { tool: last.tool, text: last.kind === 'tool' ? last.text : '' } : null,
+  };
+}
+
+function activity(key) {
+  const agents = []; const now = Date.now();
+  for (const f of transcriptFiles()) {
+    let st; try { st = fs.statSync(f); } catch { continue; }
+    if (now - st.mtimeMs > ACTIVITY_MAX_AGE_MS) continue;
+    const r = parseTranscript(f, st);
+    if (!r || r.key !== key) continue;
+    agents.push(condense(r, st));
+  }
+  agents.sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  return { agents };
+}
+
+// Gate resolution mirrors `ergon gate ... resolve`; it is the only write the dashboard performs.
+function resolveGate(key, gate, decision, comment) {
+  return withLock(path.join(RUNS, key), () => resolveGateLocked(key, gate, decision, comment));
+}
+function resolveGateLocked(key, gate, decision, comment) {
+  const p = path.join(RUNS, key, 'state.json');
+  const s = readJson(p, null);
+  if (!s || !s.gates[gate] || s.gates[gate].status !== 'requested') return false;
+  s.gates[gate] = { ...s.gates[gate], status: decision, resolved: new Date().toISOString(), comment: String(comment || '').slice(0, 2000) };
+  if (s.status === 'waiting') s.status = 'running';
+  s.updated = new Date().toISOString();
+  fs.writeFileSync(p + '.tmp', JSON.stringify(s, null, 2)); fs.renameSync(p + '.tmp', p);
+  fs.appendFileSync(path.join(RUNS, key, 'events.jsonl'), JSON.stringify({ t: s.updated, level: 'info', msg: `gate ${gate}: ${decision} (dashboard) ${s.gates[gate].comment}` }) + '\n');
+  return true;
+}
+
+// Live updates: fs.watch on the runs dir, fanned out to SSE clients. Clients only get "this run changed";
+// they refetch, so the server never has to track per-client state.
+fs.mkdirSync(RUNS, { recursive: true });
+const clients = new Set();
+const pending = new Map();
+function broadcast(key) {
+  clearTimeout(pending.get(key));
+  pending.set(key, setTimeout(() => {
+    pending.delete(key);
+    for (const c of clients) c.write(`event: change\ndata: ${JSON.stringify({ key })}\n\n`);
+  }, 80)); // coalesce bursts (tmp write + rename + event append)
+}
+try {
+  fs.watch(RUNS, { recursive: true }, (_ev, file) => {
+    const key = String(file || '').split(path.sep)[0];
+    if (KEY_RE.test(key) && !/\.lock|\.tmp/.test(String(file))) broadcast(key);
+  });
+} catch (e) { console.error('fs.watch unavailable, clients will fall back to polling:', e.message); }
+// Agent transcripts live outside the runs dir; a change there pushes the owning run (known once parsed).
+try {
+  fs.watch(TRANSCRIPTS, { recursive: true }, (_ev, file) => {
+    const m = String(file || '').match(/subagents[\\/](agent-[\w-]+)\.jsonl$/);
+    if (!m) return;
+    const full = path.join(TRANSCRIPTS, file);
+    let key = tcache.get(full)?.key;
+    if (!key) { try { key = parseTranscript(full, fs.statSync(full))?.key; } catch { /* gone */ } }
+    if (key) broadcast(key);
+  });
+} catch (e) { console.error('transcript watch unavailable, activity updates on poll only:', e.message); }
+setInterval(() => { for (const c of clients) c.write(': keepalive\n\n'); }, 20000).unref();
+
+require('./jira-poller').start({ runsDir: RUNS, keyRe: KEY_RE, intervalSecs: Number(process.env.ERGON_JIRA_POLL_SECS) || 60 });
+
+http.createServer((req, res) => {
+  // DNS-rebinding / CSRF guard: only accept our own host and origin.
+  const hostOk = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '');
+  if (!hostOk) return send(res, 403, { error: 'bad host' });
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const p = url.pathname;
+
+  if (req.method === 'GET' && (p === '/' || p === '/index.html')) return send(res, 200, fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8'), 'text/html');
+  if (req.method === 'GET' && p === '/api/stream') {
+    if (clients.size >= 50) return send(res, 503, { error: 'too many streams' });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Content-Type-Options': 'nosniff' });
+    res.write('retry: 2000\n\nevent: hello\ndata: {}\n\n');
+    clients.add(res);
+    req.on('close', () => clients.delete(res));
+    return;
+  }
+  if (req.method === 'GET' && p === '/api/runs') return send(res, 200, listRuns());
+  let m;
+  if (req.method === 'GET' && (m = p.match(/^\/api\/runs\/([A-Z0-9-]+)$/)) && KEY_RE.test(m[1])) {
+    const d = detail(m[1]); return d ? send(res, 200, d) : send(res, 404, { error: 'not found' });
+  }
+  if (req.method === 'GET' && (m = p.match(/^\/api\/runs\/([A-Z0-9-]+)\/activity$/)) && KEY_RE.test(m[1])) return send(res, 200, activity(m[1]));
+  if (req.method === 'GET' && (m = p.match(/^\/api\/runs\/([A-Z0-9-]+)\/artifact$/)) && KEY_RE.test(m[1])) {
+    const name = path.basename(url.searchParams.get('name') || ''); // basename blocks traversal
+    const f = path.join(RUNS, m[1], 'artifacts', name);
+    return fs.existsSync(f) && fs.statSync(f).isFile() ? send(res, 200, fs.readFileSync(f, 'utf8'), 'text/plain') : send(res, 404, { error: 'not found' });
+  }
+  if (req.method === 'POST' && p === '/api/gate') {
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
+    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(body);
+        if (!KEY_RE.test(b.key) || !['approved', 'rejected'].includes(b.decision) || !/^[a-z]+$/.test(b.gate)) return send(res, 400, { error: 'bad request' });
+        return send(res, resolveGate(b.key, b.gate, b.decision, b.comment) ? 200 : 409, { ok: true });
+      } catch { return send(res, 400, { error: 'bad json' }); }
+    });
+    return;
+  }
+  send(res, 404, { error: 'not found' });
+}).listen(PORT, HOST, () => console.log(`ergon dashboard: http://${HOST}:${PORT}  (runs: ${RUNS})`));

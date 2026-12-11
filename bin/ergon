@@ -1,0 +1,391 @@
+#!/usr/bin/env node
+// ergon: state CLI for the ergon suite. Zero dependencies.
+// Every stage reads artifacts from a run directory and writes one artifact back.
+// This CLI is the single writer of state.json and enforces the hard gates.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync, spawn } = require('child_process');
+// gh with retries: GitHub returns transient 5xx now and then, which must not kill a long-running watch.
+function ghRetry(args) {
+  let last;
+  for (let i = 0; i < 5; i++) {
+    try { return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { last = e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000 * (i + 1)); }
+  }
+  throw last;
+}
+const { withLock } = require('../lib/lock');
+
+const HOME = process.env.ERGON_HOME || path.join(os.homedir(), '.ergon');
+const RUNS = path.join(HOME, 'runs');
+const LOCKS = path.join(HOME, 'locks');
+const ROOT = path.resolve(__dirname, '..');
+
+const STAGES = ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve'];
+// Stages that run once per affected repo.
+const PER_REPO = new Set(['implement', 'test', 'pr']);
+// Headings an artifact must contain before a stage may be marked done.
+const REQUIRED = {
+  intake: ['## Ticket'],
+  analyze: ['## Requirements', '## Acceptance criteria', '## Open questions', '## Verdict'],
+  locate: ['## Affected repos', '## Context', '## Clone requests'],
+  plan: ['## Approach', '## Files to change', '## Test plan', '## Risks'],
+  implement: ['## Changes', '## Commits', '## Deviations from plan'],
+  test: ['## Commands run', '## Results', '## Verdict'],
+  pr: ['## Pull request'],
+  feedback: ['## Round', '## Triage'],
+  resolve: ['## Jira'],
+};
+
+const now = () => new Date().toISOString();
+const die = (m, code = 1) => { process.stderr.write(`ergon: ${m}\n`); process.exit(code); };
+const runDir = (k) => path.join(RUNS, k);
+const statePath = (k) => path.join(runDir(k), 'state.json');
+
+function load(k) {
+  if (!/^[A-Z][A-Z0-9]+-\d+$/.test(k || '')) die(`bad ticket key: ${k}`);
+  try { return JSON.parse(fs.readFileSync(statePath(k), 'utf8')); }
+  catch { die(`no run for ${k} (run: ergon init ${k} ...)`); }
+}
+function save(s) {
+  s.updated = now();
+  const tmp = statePath(s.key) + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
+  fs.renameSync(tmp, statePath(s.key));
+}
+function event(k, msg, level = 'info') {
+  fs.appendFileSync(path.join(runDir(k), 'events.jsonl'), JSON.stringify({ t: now(), level, msg }) + '\n');
+}
+function parseArgs(argv) {
+  const pos = [], opt = {};
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--')) {
+      const k = argv[i].slice(2);
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) opt[k] = true; else { opt[k] = next; i++; }
+    } else pos.push(argv[i]);
+  }
+  return { pos, opt };
+}
+function stageOf(s, name, repo) {
+  if (!STAGES.includes(name)) die(`unknown stage: ${name} (one of ${STAGES.join(', ')})`);
+  const st = s.stages[name];
+  if (PER_REPO.has(name)) {
+    if (!repo) die(`stage ${name} is per-repo: pass --repo <name>`);
+    if (!s.meta.repos.includes(repo)) die(`repo ${repo} is not in meta.repos (${s.meta.repos.join(',') || 'none'})`);
+    st.by_repo = st.by_repo || {};
+    st.by_repo[repo] = st.by_repo[repo] || { status: 'pending', attempts: 0 };
+    return st.by_repo[repo];
+  }
+  return st;
+}
+function rollup(s, name) {
+  const st = s.stages[name];
+  if (!PER_REPO.has(name)) return;
+  const subs = s.meta.repos.map((r) => (st.by_repo || {})[r]?.status || 'pending');
+  if (!subs.length) return;
+  st.status = subs.every((x) => x === 'done') ? 'done'
+    : subs.includes('failed') ? 'failed'
+    : subs.includes('blocked') ? 'blocked'
+    : subs.some((x) => x === 'running') ? 'running'
+    : subs.some((x) => x === 'done') ? 'running' : 'pending';
+}
+function overall(s) {
+  const sts = Object.values(s.stages).map((x) => x.status);
+  const gateWaiting = Object.values(s.gates).some((g) => g.status === 'requested');
+  if (sts.includes('failed')) s.status = 'failed';
+  else if (sts.includes('blocked')) s.status = 'blocked';
+  else if (gateWaiting) s.status = 'waiting';
+  else if (s.stages.resolve.status === 'done') s.status = 'done';
+  else s.status = 'running';
+  s.current = STAGES.find((x) => s.stages[x].status !== 'done') || 'resolve';
+}
+function artifactPath(k, rel) {
+  const base = path.join(runDir(k), 'artifacts');
+  const p = path.resolve(base, rel);
+  if (!p.startsWith(base + path.sep)) die('artifact must be inside the run artifacts dir');
+  return p;
+}
+function gitSlug(repoDir) {
+  const url = execFileSync('git', ['-C', repoDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim();
+  const m = url.match(/github\.com[:/](.+?)(?:\.git)?$/);
+  if (m) return { host: 'github', slug: m[1] };
+  if (/bitbucket\.org/.test(url)) return { host: 'bitbucket', slug: null };
+  return { host: 'unknown', slug: null };
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const COMMANDS = {
+  init(pos, opt) {
+    const [key] = pos;
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key || '')) die('usage: ergon init KEY [--title T] [--profile core|ssp] [--gates plan|none]');
+    if (fs.existsSync(statePath(key)) && !opt.force) die(`run exists for ${key} (use --force to reset)`);
+    const profiles = JSON.parse(fs.readFileSync(path.join(ROOT, 'config', 'profiles.json'), 'utf8'));
+    const prefix = key.split('-')[0];
+    const profile = opt.profile || Object.keys(profiles).find((p) => profiles[p].jira_project === prefix);
+    if (!profile || !profiles[profile]) die(`no profile for project ${prefix}; pass --profile or edit config/profiles.json`);
+    fs.mkdirSync(path.join(runDir(key), 'artifacts'), { recursive: true });
+    const gates = {};
+    const wanted = opt.gates === undefined ? profiles[profile].default_gates : (opt.gates === 'none' ? [] : String(opt.gates).split(','));
+    for (const g of wanted) gates[g] = { status: 'required' };
+    const s = {
+      key, title: opt.title || '', profile, status: 'running', current: 'intake', created: now(), updated: now(),
+      stages: Object.fromEntries(STAGES.map((x) => [x, { status: 'pending', attempts: 0 }])),
+      meta: { repos: [], prs: {}, branch: '', worktrees: {}, merged: false },
+      gates,
+    };
+    save(s);
+    event(key, `run created (profile=${profile}, gates=${wanted.join(',') || 'none'})`);
+    console.log(runDir(key));
+  },
+  path(pos) { load(pos[0]); console.log(runDir(pos[0])); },
+  start(pos, opt) {
+    const [key, name] = pos; const s = load(key);
+    // Hard gates. These are enforced here so a prompt cannot skip them.
+    if (name === 'implement') {
+      const g = s.gates.plan;
+      if (g && g.status !== 'approved') die(`plan gate is "${g.status}"; implement requires an approved plan (ergon gate ${key} plan request|resolve)`, 3);
+      if (s.stages.plan.status !== 'done') die('plan stage is not done', 3);
+    }
+    if (name === 'pr') {
+      const t = s.stages.test.by_repo || {};
+      const bad = s.meta.repos.filter((r) => t[r]?.verdict !== 'PASS' || t[r]?.status !== 'done');
+      if (bad.length) die(`cannot open PR: test verdict is not PASS for: ${bad.join(', ')}`, 3);
+      if (opt.repo && t[opt.repo]?.tested_sha) {
+        const head = execFileSync('git', ['-C', s.meta.worktrees[opt.repo], 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+        if (head !== t[opt.repo].tested_sha) die(`HEAD ${head.slice(0, 8)} differs from the tested commit ${t[opt.repo].tested_sha.slice(0, 8)}; re-run test`, 3);
+      }
+    }
+    if (name === 'resolve' && !s.meta.merged) die('resolve requires all PRs merged (meta.merged=true, set by ergon watch-pr)', 3);
+    const st = stageOf(s, name, opt.repo);
+    st.status = 'running'; st.attempts = (st.attempts || 0) + 1; st.started = now(); delete st.finished; delete st.note; delete st.progress;
+    rollup(s, name); overall(s); save(s);
+    event(key, `${name}${opt.repo ? ':' + opt.repo : ''} started (attempt ${st.attempts})`);
+  },
+  done(pos, opt) {
+    const [key, name] = pos; const s = load(key);
+    if (!opt.artifact) die('--artifact <relative path inside artifacts/> is required');
+    const p = artifactPath(key, opt.artifact);
+    if (!fs.existsSync(p) || fs.statSync(p).size < 20) die(`artifact missing or empty: ${p}`);
+    const text = fs.readFileSync(p, 'utf8');
+    const missing = (REQUIRED[name] || []).filter((h) => !text.includes(h));
+    if (missing.length) die(`artifact ${opt.artifact} lacks required sections: ${missing.join(' | ')}`);
+    const st = stageOf(s, name, opt.repo);
+    st.status = 'done'; st.finished = now(); delete st.progress; st.artifact = opt.artifact; st.summary = opt.summary || '';
+    if (opt.verdict) st.verdict = opt.verdict;
+    if (opt['tested-sha']) st.tested_sha = opt['tested-sha'];
+    rollup(s, name); overall(s); save(s);
+    event(key, `${name}${opt.repo ? ':' + opt.repo : ''} done${opt.verdict ? ' [' + opt.verdict + ']' : ''}: ${opt.summary || ''}`);
+  },
+  fail(pos, opt) {
+    const [key, name] = pos; const s = load(key);
+    const st = stageOf(s, name, opt.repo);
+    st.status = 'failed'; st.note = opt.note || ''; st.finished = now();
+    rollup(s, name); overall(s); save(s);
+    event(key, `${name}${opt.repo ? ':' + opt.repo : ''} FAILED: ${opt.note || ''}`, 'error');
+  },
+  block(pos, opt) {
+    const [key, name] = pos; const s = load(key);
+    const st = stageOf(s, name, opt.repo);
+    st.status = 'blocked'; st.note = opt.note || 'needs input';
+    rollup(s, name); overall(s); save(s);
+    event(key, `${name}${opt.repo ? ':' + opt.repo : ''} BLOCKED: ${st.note}`, 'warn');
+  },
+  unblock(pos, opt) {
+    const [key, name] = pos; const s = load(key);
+    const st = stageOf(s, name, opt.repo);
+    st.status = 'pending'; delete st.note;
+    rollup(s, name); overall(s); save(s);
+    event(key, `${name} unblocked`);
+  },
+  // ergon set KEY title=... repos=a,b branch=... base=...
+  set(pos) {
+    const [key, ...kv] = pos; const s = load(key);
+    for (const pair of kv) {
+      const i = pair.indexOf('='); if (i < 1) die(`bad pair: ${pair}`);
+      const k = pair.slice(0, i), v = pair.slice(i + 1);
+      if (k === 'title') s.title = v;
+      else if (k === 'repos') s.meta.repos = v ? v.split(',') : [];
+      else if (k.startsWith('worktree.')) s.meta.worktrees[k.slice(9)] = v;
+      else s.meta[k] = v;
+    }
+    save(s);
+  },
+  // ergon progress KEY STAGE [--repo R] [--pct 40] "running suite 3/5"
+  // Live milestone for the dashboard. Cheap, safe to call often, never changes stage status.
+  progress(pos, opt) {
+    const [key, name, ...msg] = pos; const s = load(key);
+    const st = stageOf(s, name, opt.repo);
+    st.progress = { msg: msg.join(' ').slice(0, 300), t: now() };
+    if (opt.pct !== undefined) st.progress.pct = Math.max(0, Math.min(100, Number(opt.pct) || 0));
+    save(s);
+    event(key, `[${name}${opt.repo ? ':' + opt.repo : ''}] ${st.progress.msg}`, 'progress');
+  },
+  // ergon jira KEY status="In Progress" type=Bug priority=High assignee=Name url=https://... [labels=a,b]
+  // Records the Jira-side view of the ticket; the orchestrator calls this after each Jira fetch.
+  jira(pos) {
+    const [key, ...kv] = pos; const s = load(key);
+    const prev = s.jira || {}; const j = { ...prev };
+    for (const pair of kv) {
+      const i = pair.indexOf('='); if (i < 1) die(`bad pair: ${pair}`);
+      j[pair.slice(0, i)] = pair.slice(i + 1);
+    }
+    j.synced = now();
+    if (prev.status && j.status && prev.status !== j.status) {
+      j.history = [...(prev.history || []), { t: now(), from: prev.status, to: j.status }].slice(-30);
+      s.jira = j; save(s); event(key, `Jira status: ${prev.status} -> ${j.status}`);
+    } else { s.jira = j; save(s); }
+  },
+  event(pos, opt) { load(pos[0]); event(pos[0], pos.slice(1).join(' '), opt.level || 'info'); },
+  gate(pos, opt) {
+    const [key, name, action, a1, ...rest] = pos; const s = load(key);
+    const g = s.gates[name];
+    if (!g) die(`no gate "${name}" on this run`);
+    if (action === 'request') {
+      g.status = 'requested'; g.requested = now(); overall(s); save(s); event(key, `gate ${name}: approval requested`, 'warn');
+    } else if (action === 'resolve') {
+      if (!['approved', 'rejected'].includes(a1)) die('resolve needs approved|rejected');
+      g.status = a1; g.resolved = now(); g.comment = rest.join(' '); overall(s); save(s); event(key, `gate ${name}: ${a1} ${g.comment || ''}`);
+    } else if (action === 'status') {
+      console.log(g.status + (g.comment ? ': ' + g.comment : ''));
+    } else if (action === 'wait') {
+      // Blocks until resolved from the dashboard or from another ergon call.
+      (async () => {
+        const t0 = Date.now(); const max = (Number(opt.timeout) || 86400) * 1000;
+        for (;;) {
+          const cur = load(key).gates[name];
+          if (cur.status === 'approved' || cur.status === 'rejected') { console.log(JSON.stringify(cur)); process.exit(cur.status === 'approved' ? 0 : 4); }
+          if (Date.now() - t0 > max) { console.log('{"status":"timeout"}'); process.exit(5); }
+          await sleep(2000);
+        }
+      })();
+    } else die('gate action: request|resolve|status|wait');
+  },
+  // ergon pr KEY REPO URL NUMBER  (records an opened PR)
+  pr(pos) {
+    const [key, repo, url, number] = pos; const s = load(key);
+    const dir = s.meta.worktrees[repo];
+    const g = dir ? gitSlug(dir) : { host: 'unknown', slug: null };
+    s.meta.prs[repo] = { url, number: Number(number), host: g.host, slug: g.slug, state: 'open', seen: [] };
+    save(s); event(key, `PR opened for ${repo}: ${url}`);
+  },
+  // ergon watch-pr KEY [--interval 60] [--timeout 3600] [--ack]
+  // Exits when something needs attention. Run it with run_in_background.
+  'watch-pr'(pos, opt) {
+    const [key] = pos;
+    const snap = () => {
+      const s = load(key); const out = { repos: {}, all_merged: true, any_closed: false, new_feedback: [], failed_checks: [] };
+      const prs = Object.entries(s.meta.prs);
+      if (!prs.length) die('no PRs recorded');
+      for (const [repo, p] of prs) {
+        if (p.host !== 'github') die(`watch-pr: host "${p.host}" not supported yet (repo ${repo}); see config/profiles.json`);
+        const j = JSON.parse(ghRetry(['pr', 'view', String(p.number), '-R', p.slug, '--json', 'state,mergedAt,reviewDecision,statusCheckRollup,reviews,comments']));
+        const rc = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/comments`, '--paginate']) || '[]');
+        // `gh pr view --json comments` has no id in some gh versions (every comment became "ic:undefined" and
+        // later ones were deduped away), so read issue comments from the REST API, which always has one.
+        const ic = JSON.parse(ghRetry(['api', `repos/${p.slug}/issues/${p.number}/comments`, '--paginate']) || '[]');
+        const rvs = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/reviews`, '--paginate']) || '[]'); // same missing-id problem as comments
+        const ids = [
+          ...ic.map((c) => `ic:${c.id}`),
+          ...rvs.filter((r) => r.body || r.state !== 'COMMENTED').map((r) => `rv:${r.id}`),
+          ...rc.map((c) => `rc:${c.id}`),
+        ];
+        out.repos[repo] = { state: j.state, decision: j.reviewDecision, ids };
+        if (j.state !== 'MERGED') out.all_merged = false;
+        if (j.state === 'CLOSED') out.any_closed = true;
+        const unseen = ids.filter((i) => !(p.seen || []).includes(i));
+        if (unseen.length) out.new_feedback.push({ repo, ids: unseen });
+        const bad = (j.statusCheckRollup || []).filter((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ERROR'].includes(c.conclusion || c.state));
+        if (bad.length) out.failed_checks.push({ repo, checks: bad.map((c) => c.name || c.context) });
+      }
+      return out;
+    };
+    if (opt.ack) { // mark everything currently on the PRs as handled
+      const o = snap();
+      withLock(runDir(key), () => { const s = load(key); for (const [repo, v] of Object.entries(o.repos)) s.meta.prs[repo].seen = v.ids; save(s); });
+      console.log('acknowledged'); return;
+    }
+    (async () => {
+      const t0 = Date.now(); const max = (Number(opt.timeout) || 3600) * 1000; const iv = (Number(opt.interval) || 60) * 1000;
+      // Heartbeat so the dashboard can show whether anything is actually watching this run's PRs.
+      const hb = path.join(runDir(key), 'watch.json');
+      const beat = () => { try { fs.writeFileSync(hb, JSON.stringify({ pid: process.pid, started: new Date(t0).toISOString(), interval: iv / 1000, last_poll: now() })); } catch { /* best effort */ } };
+      const clear = () => { try { fs.rmSync(hb, { force: true }); } catch { /* ignore */ } };
+      process.on('exit', clear); process.on('SIGTERM', () => process.exit(143)); process.on('SIGINT', () => process.exit(130));
+      for (;;) {
+        beat();
+        let o;
+        try { o = snap(); } catch (e) { // GitHub outage: keep watching instead of dying
+          if (Date.now() - t0 > max) { console.log('{"reason":"timeout"}'); process.exit(0); }
+          await sleep(iv); continue;
+        }
+        let reason = null;
+        if (o.any_closed) reason = 'closed_unmerged';
+        else if (o.all_merged) { reason = 'merged'; withLock(runDir(key), () => { const f = load(key); f.meta.merged = true; for (const p of Object.values(f.meta.prs)) p.state = 'merged'; save(f); event(key, 'all PRs merged'); }); }
+        else if (o.new_feedback.length) reason = 'new_feedback';
+        else if (o.failed_checks.length) reason = 'checks_failed';
+        if (reason) { console.log(JSON.stringify({ reason, ...o, repos: undefined })); process.exit(0); }
+        if (Date.now() - t0 > max) { console.log('{"reason":"timeout"}'); process.exit(0); }
+        await sleep(iv);
+      }
+    })();
+  },
+  // ergon lock acquire|release NAME [--holder KEY] : mutual exclusion for shared dev stacks (fixed ports)
+  lock(pos, opt) {
+    const [action, name] = pos; fs.mkdirSync(LOCKS, { recursive: true });
+    const dir = path.join(LOCKS, name);
+    if (action === 'acquire') {
+      (async () => {
+        const t0 = Date.now(); const max = (Number(opt.timeout) || 1800) * 1000;
+        for (;;) {
+          try { fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'holder'), `${opt.holder || process.ppid} ${now()}`); console.log('acquired'); return; }
+          catch { if (Date.now() - t0 > max) die(`timeout waiting for lock ${name}: ${fs.readFileSync(path.join(dir, 'holder'), 'utf8')}`, 5); await sleep(5000); }
+        }
+      })();
+    } else if (action === 'release') { fs.rmSync(dir, { recursive: true, force: true }); console.log('released'); }
+    else die('lock acquire|release NAME');
+  },
+  show(pos) { console.log(JSON.stringify(load(pos[0]), null, 2)); },
+  list() {
+    if (!fs.existsSync(RUNS)) return;
+    for (const k of fs.readdirSync(RUNS)) {
+      try { const s = JSON.parse(fs.readFileSync(statePath(k), 'utf8')); console.log(`${s.key}\t${s.status}\t${s.current}\t${s.title}`); } catch { /* skip */ }
+    }
+  },
+  // ergon open: start the dashboard if it is not running (detached, survives this shell) and open it in the browser.
+  open(pos, opt) {
+    const port = Number(opt.port || process.env.PORT || 3040), url = `http://localhost:${port}`;
+    const up = () => new Promise((res) => { const r = require('http').get(`${url}/api/runs`, { timeout: 1500 }, (x) => { x.resume(); res(x.statusCode === 200); }); r.on('error', () => res(false)); r.on('timeout', () => { r.destroy(); res(false); }); });
+    (async () => {
+      if (!(await up())) {
+        fs.mkdirSync(HOME, { recursive: true });
+        const log = fs.openSync(path.join(HOME, 'dashboard.log'), 'a');
+        const c = spawn(process.execPath, [path.join(ROOT, 'dashboard', 'server.js')], { detached: true, stdio: ['ignore', log, log], env: { ...process.env, ERGON_HOME: HOME, PORT: String(port) } });
+        c.unref();
+        for (let i = 0; i < 25 && !(await up()); i++) await sleep(200);
+        if (!(await up())) die(`dashboard did not start; see ${path.join(HOME, 'dashboard.log')}`);
+        console.log(`started dashboard on ${url}`);
+      } else console.log(`dashboard already running on ${url}`);
+      if (opt['no-browser']) return;
+      const wsl = !!process.env.WSL_DISTRO_NAME, cmd = wsl ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+      try { spawn(cmd, [url], { detached: true, stdio: 'ignore' }).unref(); } catch { console.log(`open ${url} in your browser`); }
+    })();
+  },
+  dashboard(pos, opt) {
+    const child = spawn(process.execPath, [path.join(ROOT, 'dashboard', 'server.js')], { stdio: 'inherit', env: { ...process.env, ERGON_HOME: HOME, PORT: opt.port || process.env.PORT || '3040' } });
+    child.on('exit', (c) => process.exit(c || 0));
+  },
+};
+
+const [cmd, ...rest] = process.argv.slice(2);
+const { pos, opt } = parseArgs(rest);
+if (!cmd || !COMMANDS[cmd]) {
+  console.log(`ergon <command>\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
+  process.exit(cmd ? 1 : 0);
+}
+const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard']);
+const gateWait = cmd === 'gate' && pos[2] === 'wait';
+if (UNLOCKED.has(cmd) || gateWait || !/^[A-Z][A-Z0-9]+-\d+$/.test(pos[0] || '') || !fs.existsSync(runDir(pos[0]))) COMMANDS[cmd](pos, opt);
+else withLock(runDir(pos[0]), () => COMMANDS[cmd](pos, opt));

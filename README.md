@@ -1,0 +1,56 @@
+# ergon
+
+Jira ticket to merged PR, orchestrated by a master agent that spawns one isolated sub-agent per stage.
+
+```
+intake > analyze > locate > plan > [plan gate] > implement > test > pr > feedback > resolve
+ (master)  analyst   scout   planner  you/dashboard  implementer tester  pr-opener pr-handler (master)
+```
+
+Each stage reads artifacts from `~/.ergon/runs/<KEY>/artifacts/` and writes exactly one back
+(`00-ticket.md` ... `08-resolve.md`). `bin/ergon` is the only writer of `state.json` and validates each
+artifact's required sections, so every stage is restartable and independent.
+
+## Use
+
+```bash
+./install.sh            # symlinks skill, agents and `ergon` into ~/.claude and ~/.local/bin; restart Claude Code
+ergon dashboard            # http://localhost:3040 (also auto-started by the skill)
+ergon open                 # start the dashboard if needed (detached) and open it in the browser
+# Windows (WSL): install.sh creates an "Ergon" shortcut on the Desktop; double-click it to start the dashboard and open it
+/ergon CORE-1234    # in Claude Code; re-run the same command to resume
+```
+
+## Guarantees enforced in code (`ergon start`), not just in prompts
+
+| Rule | Enforced by |
+|---|---|
+| No implementation before the plan is approved | `ergon start implement` checks the plan gate |
+| No PR unless the tester returned PASS for every repo, on the exact commit that will be pushed | `ergon start pr` checks verdict and HEAD vs tested SHA |
+| No Jira resolve before all PRs are merged | `ergon start resolve` checks `meta.merged` (set by `ergon watch-pr`) |
+| Artifacts are well formed and stay inside the run dir | `ergon done` |
+| Fixed-port dev stacks are not used concurrently | `ergon lock` |
+
+The orchestrator never merges, force-pushes, or clones outside `~/Projects` without asking.
+Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are not touched.
+
+## Dashboard: real-time and Jira
+
+- Live updates over server-sent events (file watcher), with a slow poll as fallback. Header shows live/reconnecting.
+- Sub-agents report milestones with `ergon progress KEY <stage> [--repo R] [--pct N] "msg"`; the dashboard shows them on running stages.
+- `state.json` writes are serialized by a lock (`lib/lock.js`), so parallel per-repo agents and the dashboard cannot lose updates.
+- Jira status is pushed by the orchestrator (`ergon jira`). Optional, read-only auto poller: set `JIRA_BASE_URL` (https),
+  `JIRA_EMAIL`, `JIRA_API_TOKEN` in the environment of `ergon dashboard`. It tracks status changes, new comments, and
+  summary/description edits since the first sync (baseline = first poll), and the dashboard and orchestrator flag stale requirements.
+
+## Profiles (`config/profiles.json`, `skills/ergon/profiles/`)
+
+- `core`: GitHub (`corero-eng`), tested per CORElet (npm, Maven, Go, Helm, optional docker-compose integration).
+- `ssp`: Bitbucket plus KVM host. NOT CONFIGURED: its tester returns BLOCKED, so no SSP PR can be opened until
+  `profiles/ssp.md` and the Bitbucket adapter (`ergon watch-pr`, `ergon-pr-opener`) are filled in.
+
+## Known limits
+
+- PR watching and PR creation are GitHub only for now.
+- The Jira project key for SSP is assumed to be `SSP`.
+- `ergon watch-pr` was syntax-checked but not yet run against a live PR; the first real run is the real test.

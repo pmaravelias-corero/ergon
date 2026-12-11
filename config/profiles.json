@@ -1,0 +1,27 @@
+{
+  "core": {
+    "jira_project": "CORE",
+    "vcs": { "host": "github", "org": "corero-eng", "default_branch": "main" },
+    "repos_root": "~/Projects",
+    "clone_url_template": "git@github.com:corero-eng/{repo}.git",
+    "branch_prefix": { "Bug": "bugfix", "default": "feature" },
+    "commit_format": "{KEY}: {summary}",
+    "pr_title_format": "{KEY}: {summary}",
+    "default_gates": ["plan"],
+    "test_profile": "profiles/core.md",
+    "resolved_transition": "Resolved"
+  },
+  "ssp": {
+    "jira_project": "SSP",
+    "vcs": { "host": "bitbucket", "workspace": "TODO", "default_branch": "TODO" },
+    "repos_root": "~/Projects",
+    "clone_url_template": "TODO",
+    "branch_prefix": { "default": "feature" },
+    "commit_format": "{KEY}: {summary}",
+    "pr_title_format": "{KEY}: {summary}",
+    "default_gates": ["plan"],
+    "test_profile": "profiles/ssp.md",
+    "resolved_transition": "Resolved",
+    "status": "unconfigured: needs Bitbucket access and KVM test host details"
+  }
+}

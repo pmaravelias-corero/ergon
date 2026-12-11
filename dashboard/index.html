@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ergon Dashboard</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#667085; --line:#e4e7ec;
+          --pending:#c5cad3; --running:#2563eb; --done:#16a34a; --blocked:#d97706; --failed:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1318; --card:#181d24; --ink:#e7eaee; --mute:#98a2b3; --line:#2a313b;
+          --pending:#3a424e; --running:#60a5fa; --done:#4ade80; --blocked:#fbbf24; --failed:#f87171; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:baseline; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; } header span { color:var(--mute); font-size:12px; }
+  header { align-items:center; } .status { margin-left:auto; display:flex; gap:16px; font-size:12px; color:var(--mute); }
+  .conn::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:var(--mute); vertical-align:1px; }
+  .conn.live::before { background:var(--done); } .conn.reconnecting::before { background:var(--blocked); } .conn.disconnected::before { background:var(--failed); }
+  main { padding:14px 20px 28px; max-width:1500px; margin:0 auto; }
+
+  /* run strip: full width, compact */
+  .runs { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; margin-bottom:12px; }
+  .runs:empty { display:none; }
+  .runs { justify-content:flex-end; align-items:center; }
+  .hist { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--mute); }
+  .hist select { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); max-width:min(70vw, 620px); }
+  .row { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+  .key { font-weight:600; } .title { color:var(--mute); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .badge { font-size:11px; padding:1px 8px; border-radius:99px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.04em; white-space:nowrap; }
+  .s-running{color:var(--running)} .s-done{color:var(--done)} .s-blocked,.s-waiting{color:var(--blocked)} .s-failed{color:var(--failed)} .s-pending{color:var(--mute)}
+  .pipe { display:flex; gap:3px; margin-top:8px; }
+  .pipe i { flex:1; height:6px; border-radius:3px; background:var(--pending); }
+  .pipe i.running{background:var(--running)} .pipe i.done{background:var(--done)} .pipe i.blocked{background:var(--blocked)} .pipe i.failed{background:var(--failed)}
+  .labels { display:flex; gap:3px; margin-top:4px; font-size:10px; color:var(--mute); } .labels span { flex:1; text-align:center; overflow:hidden; }
+
+  /* selected run: one summary panel, then two columns */
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); margin:0 0 8px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+  .hero { margin-bottom:14px; }
+  .hero .head { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
+  .hero .head .name { font-size:15px; } .hero .head .name b { margin-right:6px; }
+  .meta { display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:6px; font-size:12px; color:var(--mute); align-items:center; }
+  .meta .badge { color:var(--ink); } .meta .trail { color:var(--ink); } .meta .arrow { color:var(--mute); padding:0 2px; }
+  .meta .stale, .stale { color:var(--blocked); }
+  .mismatch { color:var(--blocked); font-size:12px; margin-top:6px; }
+  .cols { display:grid; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); gap:14px; align-items:start; }
+  @media (max-width: 1000px) { .cols { grid-template-columns: 1fr; } }
+  .stack > * + * { margin-top:14px; }
+  table { width:100%; border-collapse:collapse; } td,th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:11px; color:var(--mute); text-transform:uppercase; } tr:last-child td { border-bottom:0; }
+  .ev { font:12px ui-monospace,monospace; padding:2px 0; } .ev.warn{color:var(--blocked)} .ev.progress{color:var(--mute)} .ev.error{color:var(--failed)} .ev b { color:var(--mute); font-weight:400; }
+  pre { white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace,monospace; margin:0; max-height:42vh; overflow:auto; }
+  button { font:inherit; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.ok { background:var(--done); color:#fff; border-color:var(--done); } button.no { color:var(--failed); border-color:var(--failed); }
+  .gate { border:1px solid var(--blocked); border-radius:10px; padding:12px 14px; margin-bottom:12px; background:var(--card); }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; } .tabs button { padding:3px 10px; font-size:12px; } .tabs button.on { border-color:var(--running); color:var(--running); }
+  a { color:var(--running); } .empty { color:var(--mute); padding:14px; text-align:center; }
+  input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); width:60%; }
+
+  /* agent history: one block per agent, outcome first, no raw commands */
+  .agent { border-top:1px solid var(--line); padding:6px 0; } .agent:first-child { border-top:0; }
+  .agent summary { cursor:pointer; display:flex; gap:8px; align-items:baseline; list-style:none; }
+  .agent summary::-webkit-details-marker { display:none; }
+  .agent summary .nm { font-weight:600; } .agent summary .st { color:var(--mute); font-size:12px; }
+  .agent summary .out { color:var(--mute); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+  .agent .when { margin-left:auto; color:var(--mute); font-size:12px; white-space:nowrap; }
+  .agent .body { margin:6px 0 4px 14px; font-size:13px; } .agent .body div { margin:2px 0; }
+  .agent .body .k { color:var(--mute); display:inline-block; min-width:62px; }
+  .agent .now { color:var(--running); }
+  .live { color:var(--running); } .idle { color:var(--mute); }
+  .ms { font-size:12px; color:var(--mute); } .ms b { font-weight:400; margin-right:6px; }
+  details.events summary { cursor:pointer; color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+</style>
+</head>
+<body>
+<header><h1>Ergon</h1><div id="status" class="status"></div></header>
+<main>
+  <section id="list" class="runs"></section>
+  <section id="detail"><div class="empty">Select a run.</div></section>
+</main>
+<script>
+const STAGES = ['intake','analyze','locate','plan','implement','test','pr','feedback','resolve'];
+const AGENT_STAGE = { 'jf-analyst':'analyze', 'jf-scout':'locate', 'jf-planner':'plan', 'jf-implementer':'implement', 'jf-tester':'test', 'jf-pr-opener':'pr', 'jf-pr-handler':'feedback', 'ergon-analyst':'analyze', 'ergon-scout':'locate', 'ergon-planner':'plan', 'ergon-implementer':'implement', 'ergon-tester':'test', 'ergon-pr-opener':'pr', 'ergon-pr-handler':'feedback' };
+let sel = null, art = null, lastDetail = null, curDetail = null, lastAct = null;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ago = (t) => { if (!t) return ''; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? Math.floor(s/60)+'m ago' : s < 86400 ? Math.floor(s/3600)+'h ago' : Math.floor(s/86400)+'d ago'; };
+const clock = (t) => { if (!t) return ''; const d = new Date(t), hm = d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', hour12:false });
+  return d.toDateString() === new Date().toDateString() ? hm : d.toLocaleDateString([], { month:'short', day:'numeric' }) + ' ' + hm; };
+const dur = (a, b) => { const s = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000)); return s < 60 ? s+'s' : Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s'; };
+const clip = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n-1) + '…' : s; };
+const get = async (u) => (await fetch(u)).json();
+
+// Jira: current status plus its history as an inline trail (Ready > In Progress > Complete).
+function jiraMeta(s) {
+  const j = s.jira; if (!j) return '<span>Jira: not synced yet</span>';
+  const age = (Date.now() - new Date(j.synced)) / 60000;
+  const h = j.history || [];
+  const names = h.length ? [h[0].from, ...h.map(x => x.to)] : [j.status || '?'];
+  const trail = names.map((n, i) => `<span title="${i > 0 ? esc((h[i-1].t||'').replace('T',' ').slice(0,16)) : ''}">${esc(n)}</span>`).join('<span class="arrow">&rarr;</span>');
+  const link = j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener">open in Jira</a>` : '';
+  return `<span class="trail">Jira: ${trail}</span>
+    <span>${esc([j.type, j.priority, j.assignee].filter(Boolean).join(' | '))}</span>${link}
+    ${j.description_changed ? '<span class="stale">edited in Jira</span>' : ''}
+    <span class="${age>30?'stale':''}">synced ${ago(j.synced)}${j.synced_by==='poller'?' (auto)':''}</span>`;
+}
+// Flag the likely out-of-sync cases between workflow and Jira.
+function mismatch(s) {
+  const j = s.jira; if (!j || !j.status) return '';
+  const st = (j.status||'').toLowerCase();
+  if (j.description_changed) return 'Jira description or summary changed since the run started. Requirements may be stale; consider re-running analyze.';
+  if (j.new_comments > 0) return j.new_comments + ' new Jira comment(s) since the run started. Check for changed requirements.';
+  if (s.status === 'done' && !/resolved|complete|done|closed/.test(st)) return 'Workflow is done but the Jira ticket is not resolved.';
+  if (/resolved|complete|done|closed/.test(st) && s.status !== 'done') return 'Jira ticket is resolved but the workflow is still active.';
+  return '';
+}
+function pipe(s, labels) {
+  return `<div class="pipe">${STAGES.map(x => `<i class="${s.stages[x].status}" title="${x}: ${s.stages[x].status}"></i>`).join('')}</div>` +
+    (labels ? `<div class="labels">${STAGES.map(x => `<span>${x}</span>`).join('')}</div>` : '');
+}
+// The summary panel already shows the selected run, so the list is only a History selector: hidden when there is
+// one run, otherwise a dropdown with in-progress runs first and finished ones below.
+const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
+let lastListSig = null;
+function pickDefault(runs) { return (runs.find(r => ACTIVE.has(r.status)) || runs[0]).key; }
+function renderList(runs) {
+  const el = document.getElementById('list');
+  if (!runs.length) { el.innerHTML = ''; document.getElementById('detail').innerHTML = '<div class="empty">No runs yet. Start one with <code>/ergon CORE-123</code>.</div>'; return; }
+  if (runs.length === 1) { el.innerHTML = ''; lastListSig = null; return; }
+  const sig = JSON.stringify([sel, runs.map(r => [r.key, r.status, r.title, r.updated])]);
+  if (sig === lastListSig || document.activeElement?.id === 'runsel') return; // do not close the dropdown while it is in use
+  lastListSig = sig;
+  const opt = (r) => `<option value="${esc(r.key)}" ${r.key===sel?'selected':''}>${esc(r.key)} \u00b7 ${esc(r.status)} \u00b7 ${esc(new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' }))} \u00b7 ${esc(clip(r.title, 60))}</option>`;
+  const act = runs.filter(r => ACTIVE.has(r.status)), fin = runs.filter(r => !ACTIVE.has(r.status));
+  el.innerHTML = `<label class="hist">History <select id="runsel">
+    ${act.length ? `<optgroup label="In progress">${act.map(opt).join('')}</optgroup>` : ''}
+    ${fin.length ? `<optgroup label="Finished">${fin.map(opt).join('')}</optgroup>` : ''}</select></label>`;
+  document.getElementById('runsel').onchange = (e) => { sel = e.target.value; art = null; lastDetail = null; lastAct = null; lastListSig = null; agentsHtml = ''; artCache = { name: null, text: '' }; refresh(); };
+}
+let agentsHtml = '', artCache = { name: null, text: '' };
+function bindAgentToggles(el) { el.querySelectorAll('details.agent').forEach(dt => dt.ontoggle = () => agentOpen.set(dt.dataset.id, dt.open)); }
+function renderDetail(d) {
+  const s = d.state, el = document.getElementById('detail');
+  // keep what the user sees across a re-render, so nothing blanks or collapses while data reloads
+  const evOpen = el.querySelector('details.events')?.open, preTop = el.querySelector('#art')?.scrollTop || 0;
+  const gates = Object.entries(s.gates).filter(([,g]) => g.status === 'requested').map(([n,g]) => `
+    <div class="gate"><b>Approval needed: ${esc(n)} gate.</b> Review the artifact below, then decide.
+      <div style="margin-top:8px"><input type="text" id="gc" placeholder="optional comment">
+      <button class="ok" onclick="gate('${esc(n)}','approved')">Approve</button>
+      <button class="no" onclick="gate('${esc(n)}','rejected')">Reject</button></div></div>`).join('');
+  const prs = Object.entries(s.meta.prs || {}).map(([r,p]) =>
+    `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(r)} #${esc(p.number)}</a> <span class="badge s-${p.state==='merged'?'done':p.state==='closed'?'failed':'running'}">${esc(p.state)}</span></span>`).join('');
+  const rows = STAGES.map(x => { const st = s.stages[x];
+    const sub = st.by_repo ? Object.entries(st.by_repo).map(([r,v]) => `${esc(r)}: ${esc(v.status)}${v.verdict?' ['+esc(v.verdict)+']':''}`).join('<br>') : '';
+    const note = st.status==='running' && st.progress
+      ? `<b>${esc(st.progress.msg)}</b>${st.progress.pct!=null?` <progress max="100" value="${st.progress.pct}"></progress>`:''} <span style="color:var(--mute)">${ago(st.progress.t)}</span>`
+      : esc(st.note || st.summary || '');
+    const repoProg = Object.entries(st.by_repo||{}).filter(([,v])=>v.status==='running'&&v.progress).map(([r,v])=>`<div>${esc(r)}: <b>${esc(v.progress.msg)}</b> <span style="color:var(--mute)">${ago(v.progress.t)}</span></div>`).join('');
+    return `<tr><td>${x}</td><td><span class="badge s-${st.status}">${st.status}</span></td><td>${st.attempts||0}</td><td>${esc(st.verdict||'')}${sub?'<br>'+sub:''}</td><td>${note}${repoProg}</td></tr>`; }).join('');
+  const arts = d.artifacts.map(a => `<button class="${a===art?'on':''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
+  el.innerHTML = `${gates}
+    <div class="panel hero">
+      <div class="head"><div class="name"><b>${esc(s.key)}</b>${esc(s.title)}</div><span class="badge s-${s.status}">${esc(s.status)}</span></div>
+      <div class="meta">${jiraMeta(s)}</div>
+      <div class="meta"><span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}</div>
+      ${mismatch(s) ? `<div class="mismatch">${esc(mismatch(s))}</div>` : ''}
+      ${pipe(s, true)}
+    </div>
+    <div class="cols">
+      <div class="stack"><div><h2>Agents</h2><div class="panel" id="agents"><span class="empty">loading...</span></div></div></div>
+      <div class="stack">
+        <div><h2>Stages</h2><div class="panel"><table><tr><th>Stage</th><th>Status</th><th>Tries</th><th>Verdict</th><th>Note</th></tr>${rows}</table></div></div>
+        <div><h2>Artifacts</h2><div class="panel"><div class="tabs" id="tabs">${arts||'<span class="empty">none yet</span>'}</div><pre id="art"></pre></div></div>
+      </div>
+    </div>
+    <details class="panel events" style="margin-top:14px"><summary>Events (${d.events.length})</summary>
+      ${d.events.slice().reverse().map(e => `<div class="ev ${e.level}"><b>${esc(e.t.slice(11,19))}</b> ${esc(e.msg)}</div>`).join('')}</details>`;
+  el.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { art = b.dataset.a; showArt(); el.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x===b)); });
+  if (!art && d.artifacts.length) art = d.artifacts[d.artifacts.length - 1];
+  if (agentsHtml) { const ag = el.querySelector('#agents'); ag.innerHTML = agentsHtml; bindAgentToggles(ag); }
+  if (evOpen) el.querySelector('details.events').open = true;
+  const pre = el.querySelector('#art');
+  if (art && artCache.name === art) { pre.textContent = artCache.text; pre.scrollTop = preTop; }
+  if (art) { el.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x.dataset.a===art)); showArt(); }
+}
+
+// Agent history. Built from the condensed transcript summary (files touched, how much it read and ran),
+// the stage outcome, and the agent's own ergon progress milestones. No individual commands are listed.
+const agentOpen = new Map(); // id -> user's open/closed choice
+function renderAgents(a, d) {
+  const el = document.getElementById('agents'); if (!el) return;
+  if (!a.agents.length) { el.innerHTML = agentsHtml = '<span class="empty">No agent activity found for this run yet.</span>'; return; }
+  const s = d.state, lastOfStage = {};
+  a.agents.forEach(x => { lastOfStage[AGENT_STAGE[x.agent] || x.agent] = x.id; });
+  const list = a.agents.slice().reverse();
+  el.innerHTML = list.map((x, i) => {
+    const stage = AGENT_STAGE[x.agent] || '';
+    const st = s.stages[stage] || {};
+    const live = (Date.now() - new Date(x.end)) < 90000 && st.status === 'running';
+    const final = lastOfStage[stage] === x.id;
+    const outcome = !final ? 'superseded by a later run' : st.by_repo
+      ? Object.entries(st.by_repo).map(([r,v]) => `${r}: ${v.verdict||v.status}`).join(', ')
+      : [st.verdict, st.summary].filter(Boolean).join(': ');
+    const ms = d.events.filter(e => e.level === 'progress' && e.msg.startsWith('[' + stage) && e.t >= new Date(new Date(x.start) - 2000).toISOString() && e.t <= new Date(new Date(x.end).getTime() + 10000).toISOString());
+    const edited = x.edited.length ? esc(x.edited.slice(0, 5).join(', ')) + (x.edited.length > 5 ? ` +${x.edited.length-5}` : '') : '';
+    const did = [x.reads ? `read ${x.reads} file${x.reads===1?'':'s'}` : '', x.commands ? `ran ${x.commands} command${x.commands===1?'':'s'}${x.verbs.length ? ' (' + esc(x.verbs.join(', ')) + ')' : ''}` : ''].filter(Boolean).join(', ');
+    const open = agentOpen.has(x.id) ? agentOpen.get(x.id) : (i === 0 || live);
+    return `<details class="agent" data-id="${esc(x.id)}" ${open ? 'open' : ''}>
+      <summary><span class="nm">${esc(x.agent.replace(/^(ergon|jf)-/, ''))}</span><span class="st ${live?'live':''}">${live ? 'working' : 'finished'}</span>
+        <span class="out">${esc(clip(outcome, 120))}</span><span class="when">${esc(clock(x.start))} &middot; ${esc(dur(x.start, x.end))}</span></summary>
+      <div class="body">
+        ${live && x.last ? `<div class="now"><span class="k">now</span>${esc(x.last.tool)} ${esc(clip(x.last.text, 90))}</div>` : ''}
+        ${outcome.length > 120 ? `<div><span class="k">outcome</span>${esc(outcome)}</div>` : ''}
+        ${edited ? `<div><span class="k">edited</span>${edited}</div>` : ''}
+        ${did ? `<div><span class="k">activity</span>${did}</div>` : ''}
+        ${ms.length ? `<div class="ms">${ms.map(e => `<div><b>${esc(e.t.slice(11,16))}</b>${esc(e.msg.replace(/^\[[^\]]*\]\s*/, ''))}</div>`).join('')}</div>`
+          : (x.notes.length ? `<div class="ms">${esc(clip(x.notes[x.notes.length-1].text, 220))}</div>` : '')}
+      </div></details>`;
+  }).join('');
+  agentsHtml = el.innerHTML; bindAgentToggles(el);
+}
+async function updateActivity(force) {
+  if (!sel || !curDetail || !document.getElementById('agents')) return;
+  let a; try { a = await get(`/api/runs/${sel}/activity`); } catch { return; }
+  const sig = sel + JSON.stringify(a.agents.map(x => [x.id, x.end, x.commands, x.reads])) + curDetail.events.length;
+  if (sig === lastAct && !force) return; lastAct = sig;
+  renderAgents(a, curDetail);
+}
+async function showArt() {
+  const name = art, r = await fetch(`/api/runs/${sel}/artifact?name=${encodeURIComponent(name)}`), text = await r.text();
+  if (name !== art) return;                                   // user switched tab while loading
+  const pre = document.getElementById('art');
+  if (artCache.name !== name || artCache.text !== text) { artCache = { name, text }; if (pre) pre.textContent = text; }
+}
+async function gate(name, decision) {
+  const comment = document.getElementById('gc').value;
+  await fetch('/api/gate', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ key: sel, gate: name, decision, comment }) });
+  refresh();
+}
+async function refresh() {
+  try {
+    const runs = await get('/api/runs');
+    if (!sel && runs.length) sel = pickDefault(runs);
+    renderList(runs);
+    if (sel) {
+      const d = await get('/api/runs/' + sel); curDetail = d;
+      const sig = JSON.stringify([d.state.updated, d.state.jira?.synced, d.artifacts, d.events.length]);
+      if (sig !== lastDetail && document.activeElement?.id !== 'gc') { lastDetail = sig; renderDetail(d); lastAct = null; }
+      await updateActivity();
+    }
+    setStamp();
+  } catch { live = false; setStamp('disconnected'); }
+}
+// Real-time: server pushes "change" events; we refetch. Polling stays as a slow safety net.
+let t = null, live = false;
+function schedule() { clearTimeout(t); t = setTimeout(refresh, 50); }
+function connect() {
+  const es = new EventSource('/api/stream');
+  es.addEventListener('hello', () => { live = true; setStamp(); refresh(); });
+  es.addEventListener('change', schedule);
+  es.onerror = () => { live = false; setStamp(); }; // EventSource reconnects by itself
+}
+// Connection indicator only: a dot and one word, changed only when the state changes (no clock).
+// Status section (top right): dashboard connection, and whether anything is watching this run's PRs.
+let stampHtml = null, connState = null;
+function setStamp(state) {
+  if (state) connState = state; else if (connState !== 'disconnected' || live) connState = live ? 'live' : 'reconnecting';
+  const chips = [`<span class="conn ${connState}">${connState === 'live' ? 'Live' : connState === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>`];
+  const d = curDetail, prs = Object.values(d?.state.meta.prs || {});
+  if (d && prs.length && prs.some(p => p.state !== 'merged' && p.state !== 'closed') && ACTIVE.has(d.state.status)) {
+    chips.push(d.watch?.active
+      ? `<span class="conn live" title="ergon watch-pr is polling the PRs for review comments, failed checks and merge">Watching PRs &middot; polled ${esc(ago(d.watch.last_poll))}</span>`
+      : `<span class="conn reconnecting" title="No ergon watch-pr process is running for this run, so new review comments will not be noticed. Resume it with /ergon ${esc(d.state.key)}.">Not watching PRs</span>`);
+  }
+  const html = chips.join('');
+  if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
+}
+refresh(); connect();
+setInterval(refresh, 15000);                    // safety net if the stream stalls
+setInterval(() => { lastDetail = null; refresh(); }, 30000); // re-render so "synced N min ago" ticks
+</script>
+</body>
+</html>
