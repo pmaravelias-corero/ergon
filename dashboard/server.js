@@ -33,7 +33,7 @@ function detail(key) {
   try { events = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none yet */ }
   const adir = path.join(dir, 'artifacts');
   const artifacts = fs.existsSync(adir) ? fs.readdirSync(adir).filter((f) => !f.startsWith('.')).sort() : [];
-  return { state, events: events.slice(-200), artifacts, watch: watchStatus(dir) };
+  return { state, events: events.slice(-200), artifacts, watch: watchStatus(dir), prstatus: readJson(path.join(dir, 'prstatus.json'), null) };
 }
 
 // Is an `ergon watch-pr` process really alive for this run? Heartbeat file plus a pid and freshness check,
@@ -45,6 +45,50 @@ function watchStatus(dir) {
   const fresh = Date.now() - new Date(w.last_poll).getTime() < (Number(w.interval) || 60) * 3000 + 30000;
   return alive && fresh ? { active: true, last_poll: w.last_poll, interval: w.interval } : { active: false };
 }
+
+// ---- PR status poller ---------------------------------------------------------------------------
+// Every few minutes, ask GitHub (through the user's `gh`) how each open PR of an unfinished run is doing and cache
+// the answer in <run>/prstatus.json (derived data; state.json stays owned by bin/ergon). Open follow-up PRs are
+// refreshed by `ergon followups KEY --refresh`, so a merge flips the state without anyone running it.
+// ERGON_PR_POLL_SEC sets the interval (default 180); 0 disables.
+const { execFile } = require('child_process');
+const PR_POLL_MS = Number(process.env.ERGON_PR_POLL_SEC ?? 180) * 1000;
+const ERGON_BIN = path.join(__dirname, '..', 'bin', 'ergon');
+const sh = (cmd, args) => new Promise((res) => execFile(cmd, args, { timeout: 40000, encoding: 'utf8', env: { ...process.env, ERGON_HOME: HOME } }, (e, out) => res(e ? null : out)));
+const FAILED = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED']);
+function summarizePr(j) {
+  const checks = { total: 0, fail: 0, pending: 0 };
+  for (const c of j.statusCheckRollup || []) { checks.total++; if (c.status && c.status !== 'COMPLETED') checks.pending++; else if (FAILED.has(c.conclusion) || c.state === 'FAILURE' || c.state === 'ERROR') checks.fail++; }
+  return { state: j.state, review: j.reviewDecision || '', draft: !!j.isDraft, conflicts: j.mergeable === 'CONFLICTING', checks };
+}
+let polling = false;
+async function pollPrs() {
+  if (polling) return; polling = true;
+  try {
+    for (const s of listRuns()) {
+      const items = [...Object.values(s.meta?.prs || {}), ...(s.meta?.followups || [])].filter((p) => p.slug && p.number);
+      const live = items.filter((p) => p.state !== 'merged' && p.state !== 'closed');
+      if (!live.length) continue;
+      const prs = {};
+      for (const p of live) {
+        const out = await sh('gh', ['pr', 'view', String(p.number), '-R', p.slug, '--json', 'state,reviewDecision,mergeable,isDraft,statusCheckRollup']);
+        if (out) { try { prs[`${p.slug}#${p.number}`] = summarizePr(JSON.parse(out)); } catch { /* ignore */ } }
+      }
+      if (Object.keys(prs).length) {
+        const f = path.join(RUNS, s.key, 'prstatus.json');
+        try { fs.writeFileSync(f + '.tmp', JSON.stringify({ updated: new Date().toISOString(), prs })); fs.renameSync(f + '.tmp', f); } catch { /* run dir gone */ }
+      }
+      if ((s.meta?.followups || []).some((f) => f.state === 'open')) await sh(process.execPath, [ERGON_BIN, 'followups', s.key, '--refresh']);
+    }
+  } finally { polling = false; }
+}
+if (PR_POLL_MS > 0) {
+  sh('gh', ['--version']).then((ok) => {
+    if (!ok) return console.log('PR poller: gh not found, disabled');
+    console.log(`PR poller: every ${PR_POLL_MS / 1000}s via gh`);
+    setTimeout(pollPrs, 5000).unref(); setInterval(pollPrs, PR_POLL_MS).unref();
+  });
+} else console.log('PR poller: disabled (ERGON_PR_POLL_SEC=0)');
 
 // ---- Live agent activity -------------------------------------------------------------------
 // Read-only view of what each sub-agent is doing, built from the transcripts Claude Code already writes to

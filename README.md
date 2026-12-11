@@ -39,6 +39,7 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
 ## Dashboard: real-time and Jira
 
 - Two pages. **Home** (`#/`) explains how to start a task from Claude Code (nothing is started from the dashboard) and lists only what is in progress: unfinished runs, plus finished runs with an open follow-up PR, each with its stage, PRs and anything that needs you. **Runs** (`#/runs/KEY`) is the full detail of one run, with chips for in-progress runs and a History dropdown for finished ones.
+- The dashboard server polls GitHub through `gh` every 3 minutes (`ERGON_PR_POLL_SEC`, `0` disables) for each open PR of an unfinished run and shows review state, check results and conflicts on the PR chips. It caches that in `<run>/prstatus.json` and refreshes open follow-up PRs through `ergon followups KEY --refresh`, so a merged follow-up flips without anyone running a command. `state.json` is still written only by `ergon`.
 
 - Live updates over server-sent events (file watcher), with a slow poll as fallback. Header shows live/reconnecting.
 - Sub-agents report milestones with `ergon progress KEY <stage> [--repo R] [--pct N] "msg"`; the dashboard shows them on running stages.

@@ -101,6 +101,7 @@
   .card { cursor:pointer; } .card:hover { border-color:var(--running); }
   .card .attn { margin-top:8px; font-size:12px; color:var(--blocked); } .card .attn div { margin:2px 0; }
   .none { color:var(--mute); padding:6px 0; }
+  .prinfo { font-size:12px; } .prinfo .s-done,.prinfo .s-failed,.prinfo .s-blocked,.prinfo .s-pending { }
   .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
   .chip { padding:4px 12px; border:1px solid var(--line); border-radius:99px; background:var(--card); color:var(--ink); text-decoration:none; font-size:13px; }
   .chip.on { border-color:var(--running); } .chip .badge { margin-left:6px; font-size:10px; }
@@ -129,6 +130,19 @@ const clip = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n
 const get = async (u) => (await fetch(u)).json();
 
 // Jira: current status plus its history as an inline trail (Ready > In Progress > Complete).
+// Review and check state of a PR, from the server's GitHub poller (dashboard/server.js, prstatus.json).
+function prInfo(d, p) {
+  const x = d?.prstatus?.prs?.[`${p.slug}#${p.number}`]; if (!x || p.state === 'merged' || p.state === 'closed') return '';
+  const rev = { APPROVED: ['approved', 'done'], CHANGES_REQUESTED: ['changes requested', 'failed'], REVIEW_REQUIRED: ['review needed', 'blocked'] }[x.review];
+  const bits = [];
+  if (x.draft) bits.push('<span class="s-pending">draft</span>');
+  if (rev) bits.push(`<span class="s-${rev[1]}">${rev[0]}</span>`);
+  if (x.checks.fail) bits.push(`<span class="s-failed">${x.checks.fail} check${x.checks.fail > 1 ? 's' : ''} failing</span>`);
+  else if (x.checks.pending) bits.push(`<span class="s-blocked">${x.checks.pending} running</span>`);
+  else if (x.checks.total) bits.push('<span class="s-done">checks passing</span>');
+  if (x.conflicts) bits.push('<span class="s-failed">conflicts</span>');
+  return bits.length ? `<span class="prinfo" title="checked ${esc(ago(d.prstatus.updated))}">${bits.join(' &middot; ')}</span>` : '';
+}
 function jiraMeta(s) {
   const j = s.jira; if (!j) return '<span>Jira: not synced yet</span>';
   const age = (Date.now() - new Date(j.synced)) / 60000;
@@ -222,8 +236,8 @@ function card(r, d) {
   const prs = Object.entries(s.meta.prs || {});
   if (d && prs.some(([, p]) => p.state === 'open') && ACTIVE.has(s.status)) attn.push(d.watch?.active ? '' : `Not watching PRs. Resume with /ergon ${esc(s.key)}`);
   const m = mismatch(s); if (m) attn.push(esc(m));
-  const fl = (s.meta.followups || []).map(f => `<span>Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state === 'merged' ? 'done' : f.state === 'closed' ? 'failed' : 'running'}">${esc(f.state)}</span></span>`).join('');
-  const pl = prs.map(([n, p]) => `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(n)} #${esc(p.number)}</a> <span class="badge s-${p.state === 'merged' ? 'done' : p.state === 'closed' ? 'failed' : 'running'}">${esc(p.state)}</span></span>`).join('');
+  const fl = (s.meta.followups || []).map(f => `<span>Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state === 'merged' ? 'done' : f.state === 'closed' ? 'failed' : 'running'}">${esc(f.state)}</span> ${prInfo(d, f)}</span>`).join('');
+  const pl = prs.map(([n, p]) => `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(n)} #${esc(p.number)}</a> <span class="badge s-${p.state === 'merged' ? 'done' : p.state === 'closed' ? 'failed' : 'running'}">${esc(p.state)}</span> ${prInfo(d, p)}</span>`).join('');
   const done = s.status === 'done';
   return `<div class="panel card" data-key="${esc(s.key)}">
     <div class="row"><span class="title"><span class="key">${esc(s.key)}</span> ${esc(clip(s.title, 70))}</span><span class="badge s-${esc(s.status)}">${esc(done ? 'follow-up open' : s.status)}</span></div>
@@ -236,7 +250,7 @@ async function renderHome(runs) {
   const details = await Promise.all(act.map(r => get('/api/runs/' + r.key).catch(() => null)));
   const html = START + `<div><h2>In progress</h2>${act.length ? `<div class="cards">${act.map((r, i) => card(r, details[i])).join('')}</div>` : '<div class="panel none">Nothing in progress. Start a task from the steps above.</div>'}
     ${fin ? `<p class="none">${fin} finished run${fin > 1 ? 's' : ''}. <a href="#/runs">Browse history</a></p>` : ''}</div>`;
-  const sig = JSON.stringify([act.map((r, i) => [r.updated, details[i]?.watch?.active, details[i]?.state.jira?.synced, (r.meta.followups || []).map(f => f.state)]), fin]);
+  const sig = JSON.stringify([act.map((r, i) => [r.updated, details[i]?.watch?.active, details[i]?.prstatus?.updated, details[i]?.state.jira?.synced, (r.meta.followups || []).map(f => f.state)]), fin]);
   if (sig === lastHome) return; lastHome = sig;
   const el = document.getElementById('home'); el.innerHTML = html;
   el.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copy); const o = b.textContent; b.textContent = 'Copied'; setTimeout(() => b.textContent = o, 1200); });
@@ -305,9 +319,9 @@ function renderDetail(d) {
       <button class="ok" onclick="gate('${esc(n)}','approved')">Approve</button>
       <button class="no" onclick="gate('${esc(n)}','rejected')">Reject</button></div></div>`).join('');
   const fups = (s.meta.followups || []).map(f =>
-    `<span title="${esc(f.note || 'Follow-up PR')}">Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state==='merged'?'done':f.state==='closed'?'failed':'running'}">${esc(f.state)}</span></span>`).join('');
+    `<span title="${esc(f.note || 'Follow-up PR')}">Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state==='merged'?'done':f.state==='closed'?'failed':'running'}">${esc(f.state)}</span> ${prInfo(d, f)}</span>`).join('');
   const prs = Object.entries(s.meta.prs || {}).map(([r,p]) =>
-    `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(r)} #${esc(p.number)}</a> <span class="badge s-${p.state==='merged'?'done':p.state==='closed'?'failed':'running'}">${esc(p.state)}</span></span>`).join('');
+    `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(r)} #${esc(p.number)}</a> <span class="badge s-${p.state==='merged'?'done':p.state==='closed'?'failed':'running'}">${esc(p.state)}</span> ${prInfo(d, p)}</span>`).join('');
   const rows = STAGES.map(x => { const st = s.stages[x];
     const sub = st.by_repo ? Object.entries(st.by_repo).map(([r,v]) => `${esc(r)}: ${esc(v.status)}${v.verdict?' ['+esc(v.verdict)+']':''}`).join('<br>') : '';
     const note = st.status==='running' && st.progress
@@ -411,7 +425,7 @@ async function refresh() {
     renderList(runs);
     if (sel) {
       const d = await get('/api/runs/' + sel); curDetail = d;
-      const sig = JSON.stringify([d.state.updated, d.state.jira?.synced, d.artifacts, d.events.length]);
+      const sig = JSON.stringify([d.state.updated, d.state.jira?.synced, d.prstatus?.updated, d.artifacts, d.events.length]);
       if (sig !== lastDetail && document.activeElement?.id !== 'gc') { lastDetail = sig; renderDetail(d); lastAct = null; }
       await updateActivity();
     }
