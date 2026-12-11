@@ -6,7 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync, spawn } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 // gh with retries: GitHub returns transient 5xx now and then, which must not kill a long-running watch.
 function ghRetry(args) {
   let last;
@@ -26,12 +26,25 @@ const ROOT = path.resolve(__dirname, '..');
 const STAGES = ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve'];
 // Stages that run once per affected repo.
 const PER_REPO = new Set(['implement', 'test', 'pr']);
+// The local stack is required unless the work falls in one of these named categories (see profiles/core.md).
+const SKIP_CATEGORIES = ['docs-only', 'ci-config-only', 'no-runtime-change', 'needs-prod-only-infra'];
+const sectionBody = (text, heading) => { const i = text.indexOf(heading); if (i < 0) return null; const rest = text.slice(i + heading.length); const j = rest.search(/\n##? /); return (j < 0 ? rest : rest.slice(0, j)).trim(); };
+// Plan: per repo `<repo>: REQUIRED` or `<repo>: NOT REQUIRED: <category>` (a bare `REQUIRED` line also counts for a single repo).
+function planStack(planText, repo) {
+  const body = sectionBody(planText, '## Local stack'); if (body == null) return null;
+  const lines = body.split('\n').map((l) => l.replace(/^[-*\s`]+/, '').replace(/`/g, '').trim());
+  const mine = lines.find((l) => repo && l.toLowerCase().startsWith(repo.toLowerCase() + ':')) || lines.find((l) => /^(NOT )?REQUIRED\b/.test(l));
+  if (!mine) return null;
+  const v = mine.replace(/^[^:]*:\s*(?=(NOT )?REQUIRED)/, '');
+  if (/^REQUIRED\b/.test(v)) return { required: true };
+  const m = v.match(/^NOT REQUIRED:\s*([a-z-]+)/); return m ? { required: false, category: m[1] } : null;
+}
 // Headings an artifact must contain before a stage may be marked done.
 const REQUIRED = {
   intake: ['## Ticket'],
   analyze: ['## Requirements', '## Acceptance criteria', '## Open questions', '## Verdict'],
   locate: ['## Affected repos', '## Context', '## Clone requests'],
-  plan: ['## Approach', '## Files to change', '## Test plan', '## Risks'],
+  plan: ['## Approach', '## Files to change', '## Local stack', '## Test plan', '## Risks'],
   implement: ['## Changes', '## Commits', '## Deviations from plan'],
   test: ['## Commands run', '## Results', '## Verdict'],
   pr: ['## Pull request'],
@@ -172,6 +185,22 @@ const COMMANDS = {
     const text = fs.readFileSync(p, 'utf8');
     const missing = (REQUIRED[name] || []).filter((h) => !text.includes(h));
     if (missing.length) die(`artifact ${opt.artifact} lacks required sections: ${missing.join(' | ')}`);
+    if (name === 'plan') {
+      for (const r of (s.meta.repos || [])) { const ps = planStack(text, r); if (!ps) die(`plan: '## Local stack' needs a line "${r}: REQUIRED" or "${r}: NOT REQUIRED: <${SKIP_CATEGORIES.join('|')}>"`); if (!ps.required && !SKIP_CATEGORIES.includes(ps.category)) die(`plan: unknown skip category '${ps.category}' for ${r}; allowed: ${SKIP_CATEGORIES.join(', ')}`); }
+    }
+    if (name === 'test' && String(opt.verdict || '').toUpperCase() === 'PASS') {
+      const body = sectionBody(text, '## Integration check');
+      if (body == null) die('a PASS test report needs an "## Integration check" section whose first line is "RUN" or "NOT RUN: <category>"');
+      const first = body.split('\n')[0].replace(/`/g, '').trim();
+      const planFile = path.join(runDir(key), 'artifacts', '03-plan.md');
+      const ps = fs.existsSync(planFile) ? planStack(fs.readFileSync(planFile, 'utf8'), opt.repo) : null;
+      if (/^RUN\b/.test(first)) { /* ok */ }
+      else {
+        const m = first.match(/^NOT RUN:\s*([a-z-]+)/);
+        if (!m || !SKIP_CATEGORIES.includes(m[1])) die(`Integration check first line must be "RUN" or "NOT RUN: <${SKIP_CATEGORIES.join('|')}>", got: ${first.slice(0, 60)}`);
+        if (ps && ps.required) die(`the plan marks the local stack REQUIRED for ${opt.repo || 'this repo'}; a PASS cannot skip it (${m[1]}). Run the stack, or report BLOCKED with the reason`);
+      }
+    }
     const st = stageOf(s, name, opt.repo);
     st.status = 'done'; st.finished = now(); delete st.progress; st.artifact = opt.artifact; st.summary = opt.summary || '';
     if (opt.verdict) st.verdict = opt.verdict;
@@ -281,6 +310,39 @@ const COMMANDS = {
     const g = dir ? gitSlug(dir) : { host: 'unknown', slug: null };
     s.meta.prs[repo] = { url, number: Number(number), host: g.host, slug: g.slug, state: 'open', seen: [] };
     save(s); event(key, `PR opened for ${repo}: ${url}`);
+  },
+  // ergon push KEY REPO [--allow-untested "reason"]
+  // Pushes the ticket branch of one repo with the right credentials, never forced, never to the default branch.
+  // The tested-SHA gate applies: HEAD must be the commit the tester passed. A docs-only round with no tester run may
+  // pass --allow-untested "why"; that is logged as an event.
+  push(pos, opt) {
+    const [key, repo] = pos; if (!key || !repo) die('usage: ergon push KEY REPO [--allow-untested "reason"]');
+    const s = load(key); const dir = s.meta.worktrees && s.meta.worktrees[repo]; if (!dir || !fs.existsSync(dir)) die(`no worktree recorded for ${repo} on ${key}`);
+    const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).trim();
+    const branch = git('rev-parse', '--abbrev-ref', 'HEAD'); if (branch === 'HEAD') die('detached HEAD: check out the ticket branch first');
+    let def = ''; try { def = git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').replace(/^origin\//, ''); } catch { def = s.meta.base || 'main'; }
+    if (branch === def || branch === 'main' || branch === 'master') die(`refusing to push the default branch (${branch})`, 3);
+    if (s.meta.branch && branch !== s.meta.branch) die(`worktree is on ${branch} but the run's branch is ${s.meta.branch}`, 3);
+    if (git('status', '--porcelain', '--untracked-files=no')) die('uncommitted changes in the worktree; commit first', 3);
+    const head = git('rev-parse', 'HEAD'), tested = (((s.stages.test || {}).by_repo || {})[repo] || {}).tested_sha;
+    if (tested !== head) {
+      if (!opt['allow-untested'] || opt['allow-untested'] === true) die(`HEAD ${head.slice(0, 7)} is not the tested commit (${tested ? tested.slice(0, 7) : 'none'}). Re-run the tester, or pass --allow-untested "reason" for a docs-only round`, 3);
+      event(key, `push ${repo}: untested HEAD ${head.slice(0, 7)} allowed (${opt['allow-untested']})`, 'warn');
+    }
+    const url = git('remote', 'get-url', 'origin'), args = ['push', 'origin', `HEAD:refs/heads/${branch}`];   // no --force, ever
+    let r;
+    if (/^https?:\/\//.test(url)) {
+      r = spawnSync('git', ['-C', dir, '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', ...args], { encoding: 'utf8' });
+    } else {
+      // SSH: load the key first. ERGON_SSH_SETUP is a shell snippet; default to the user's perma_ssh function when ~/.bashrc defines it.
+      const bashrc = path.join(os.homedir(), '.bashrc');
+      const setup = process.env.ERGON_SSH_SETUP || (fs.existsSync(bashrc) && /^perma_ssh\(\)/m.test(fs.readFileSync(bashrc, 'utf8')) ? 'eval "$(sed -n \'/^perma_ssh() {/,/^}/p\' ~/.bashrc)"; perma_ssh >/dev/null 2>&1' : '');
+      r = spawnSync('bash', ['-c', `${setup ? setup + '; ' : ''}git -C "$1" ${args.join(' ')}`, '_', dir], { encoding: 'utf8' });
+    }
+    const out = ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-6).join('\n');
+    if (r.status !== 0) die(`push failed:\n${out}`, 4);
+    event(key, `pushed ${repo} ${branch} @ ${head.slice(0, 7)}`);
+    console.log(out || `pushed ${branch} @ ${head.slice(0, 7)}`);
   },
   // ergon followups KEY [--refresh] : list follow-up PRs; --refresh updates their state (open/merged/closed) from GitHub
   followups(pos, opt) {
@@ -412,7 +474,7 @@ if (!cmd || !COMMANDS[cmd]) {
   console.log(`ergon <command>\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
   process.exit(cmd ? 1 : 0);
 }
-const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard']);
+const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push']);
 const gateWait = cmd === 'gate' && pos[2] === 'wait';
 if (UNLOCKED.has(cmd) || gateWait || !/^[A-Z][A-Z0-9]+-\d+$/.test(pos[0] || '') || !fs.existsSync(runDir(pos[0]))) COMMANDS[cmd](pos, opt);
 else withLock(runDir(pos[0]), () => COMMANDS[cmd](pos, opt));

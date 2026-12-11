@@ -16,6 +16,7 @@ Progress: you are given KEY. At each milestone run `ergon progress KEY <stage> [
 Write `RUN_DIR/artifacts/03-plan.md` with exactly these headings:
 - `## Approach`: the design in a few paragraphs, with the alternative you rejected and why.
 - `## Files to change`: per repo, a list of `path: what changes`. Only the files the fix itself needs: no new tests, test tooling, dependencies or docs unless the ticket asks for them.
+- `## Local stack`: one line per repo, exactly `<repo>: REQUIRED` or `<repo>: NOT REQUIRED: <category>` (categories in the profile). REQUIRED is the default for anything that can change runtime behavior. Then list what must be observed on the running stack for each acceptance criterion, including negative cases, and any credentials or access the tester will need so the orchestrator can arrange them before the test stage.
 - `## Test plan`: per repo, the exact commands that prove the change with the repo's existing tooling (unit, lint, type-check, build, integration) and which acceptance criterion each one evidences. Do not plan new tests. Honor the test profile for the repo (`ERGON_ROOT/skills/ergon/profiles/<profile>.md`).
 - `## Risks`: security, backwards compatibility, migration, rollout ordering across repos, mixed-version windows. For auth, tenancy, or input-handling changes name the threat explicitly.
 - `## Order of work`: steps in dependency order, with the commit boundaries you propose (one logical commit each).

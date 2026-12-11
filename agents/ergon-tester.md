@@ -12,7 +12,9 @@ Rules:
 - Do not add dependencies. Reuse an installed node_modules when the lockfile is unchanged and run `npm ci` only when something is missing, since installs are slow. The fix not shipping new tests is expected (the policy is minimal PRs); judge it by the repo's existing suites plus the acceptance-criteria evidence, and do not fail it for lacking new tests.
 - A test you could not run is not a pass. Missing prerequisites (docker down, host unreachable, credentials absent) make the verdict `BLOCKED`, not PASS.
 - Check the acceptance criteria in `01-requirements.md` one by one against evidence: a test name, a command output, or a manual check you performed. Anything with no evidence is `UNVERIFIED` and forces FAIL unless the profile says otherwise.
-- Use `ergon lock acquire <name>` / `release` for shared fixed-port stacks as the profile directs, and always release, even on failure.
+- The local stack is required by default (see the profile's `Local stack` section). Check the plan's `## Local stack`: if it says REQUIRED you must RUN it; you may not downgrade it. Skip it only for a named category and say so. Never claim PASS on unit tests alone for a runtime change.
+- Use `ergon lock acquire <name>` / `release` for shared fixed-port stacks as the profile directs, and always release, even on failure. Stop only processes you started.
+- Never read secret values or private keys yourself and never pull secrets from a cluster. If a criterion needs credentials you were not given, mark it UNVERIFIED, verdict BLOCKED, and list exactly what is needed.
 - Record the tested commit: `git -C WORKTREE rev-parse HEAD`.
 
 Progress: you are given KEY. At each milestone run `ergon progress KEY <stage> [--repo REPO] [--pct N] "short message"` (stage is one of locate, plan, implement, test, pr, feedback; for the tester a message per suite, e.g. `running api tests 2/4`). Use 3 to 8 per run, never put secrets in them, and ignore failures of this command.
@@ -20,6 +22,7 @@ Progress: you are given KEY. At each milestone run `ergon progress KEY <stage> [
 Write `RUN_DIR/artifacts/05-test-report-<REPO>.md` with exactly these headings:
 - `## Commands run`: every command, cwd, exit code.
 - `## Results`: per suite pass/fail counts; failing test names with the relevant output excerpt (trim to what matters).
+- `## Integration check`: first line exactly `RUN` or `NOT RUN: <category>` (categories in the profile), then what ran and the evidence, and a `### Stack notes` subsection with anything the recipe lacks.
 - `## Acceptance criteria`: each criterion with evidence or UNVERIFIED.
 - `## Tested commit`: the full SHA.
 - `## Verdict`: first line exactly `PASS`, `FAIL` or `BLOCKED`, then the reasons.

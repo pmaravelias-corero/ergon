@@ -14,6 +14,7 @@ Argument: a ticket key. If the run already exists (`ergon show KEY` succeeds), R
 ## Ground rules
 
 - Never merge a PR, never force-push, never push to the default branch, never delete remote branches.
+- Push only with `ergon push KEY REPO` (right credentials per remote, never forced, never the default branch, HEAD must be the tested commit). For a docs-only feedback round with no tester run, `ergon push KEY REPO --allow-untested "why"` is allowed and is logged.
 - Keep PRs minimal: only the fix. No new tests, test tooling, test config or dependencies unless a reviewer explicitly asks (then in a separate commit). Never let a stage install libraries or run slow installs it can avoid; reuse the existing node_modules. Tell every sub-agent this in its prompt only if it is not already in its agent file.
 - Never clone anything outside `~/Projects` without the user's explicit approval for that specific repo (the scout reports Clone requests; you ask).
 - Never use em dashes in anything you write for the user, commits, PRs, or Jira. No attribution trailers on commits or PRs.
@@ -59,10 +60,12 @@ If the run has a `plan` gate (default): `ergon gate KEY plan request`, show the 
 For each repo (run repos in parallel when the plan says they are independent, otherwise in the plan's order):
 
 1. `ergon start KEY implement --repo R` (the CLI refuses unless the plan gate is approved). Agent `ergon-implementer` with `RUN_DIR REPO WORKTREE`. `ergon done KEY implement --repo R --artifact 04-implementation-R.md`.
+1b. Before spawning the tester, read the plan's `## Local stack` line for the repo. The local stack is REQUIRED unless the work is truly untestable locally (see the profile); do not accept a skip for convenience. If `profiles/stacks/<repo>.md` exists, tell the tester to follow it. If the plan lists credentials or access the stack needs (a GitHub App, a cluster secret, a token), ask the user for them BEFORE the test stage, and pass the tester only the approved sources and paths, never secret values.
 2. `ergon start KEY test --repo R`. Agent `ergon-tester` with `RUN_DIR REPO WORKTREE PROFILE ERGON_ROOT`. It must be a fresh agent, not the implementer. Read its `## Verdict` first line and `## Tested commit`:
    `ergon done KEY test --repo R --artifact 05-test-report-R.md --verdict <PASS|FAIL|BLOCKED> --tested-sha <sha>`.
+   After the tester returns, if its `### Stack notes` contain something the recipe lacks, add it to `profiles/stacks/<repo>.md` (create the file if absent) in the ergon repo.
 3. `FAIL`: loop back to step 1 (the implementer reads the test report). Maximum 3 implement/test cycles per repo; after that `ergon fail` and ask the user.
-4. `BLOCKED`: do not loop. Show the user what is missing (docker down, host unreachable, profile unconfigured) and either wait for them to fix it and re-run the tester, or `ergon block`. SSP is BLOCKED until its profile is configured; that is intended.
+4. `BLOCKED`: do not loop. Show the user what is missing (docker down, host unreachable, profile unconfigured, credentials a criterion needs) and either wait for them to fix it and re-run the tester, or `ergon block`. SSP is BLOCKED until its profile is configured; that is intended.
 5. A PASS is only valid for the exact commit tested. If anything is committed afterward, the tester must run again.
 
 Tell the user each repo's verdict as it lands.
