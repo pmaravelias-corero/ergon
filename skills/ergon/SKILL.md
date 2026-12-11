@@ -87,11 +87,21 @@ Then repeat (call `ergon start KEY feedback` at the start of each round so the s
 ## Stage 8: resolve (you do this one)
 
 Allowed only when all PRs are merged (`ergon start KEY resolve` enforces it).
-1. `getTransitionsForJiraIssue`, find the transition to the profile's `resolved_transition` ("Resolved"). Bugs offer "Resolved"; Stories do not, so for a Story use "Complete" (user decision, 2026-12-10) and set the required field Development Resolution to "Done/Fixed" (customfield_10047, option id 10269; look it up with `expand=transitions.fields` if it fails). If neither is available from the current status, tell the user which transitions are available and ask; never force an unrelated transition.
+1. `getTransitionsForJiraIssue`, find the transition to the profile's `resolved_transition` ("Resolved"). Bugs offer "Resolved"; Stories do not, so for a Story use "Complete" (user decision, 2026-12-10) and set the required field Development Resolution to "Done/Fixed" (customfield_10047, option id 10269; look it up with `expand=transitions.fields` if it fails). For a Bug, "Resolved" requires Development Resolution (Done/Fixed, id 10269), Root Cause (customfield_10046) and Fixed in Build # (customfield_10048, a number); ask the user for Root Cause and the build number with AskUserQuestion, never guess them. Transition ids depend on the current status, so look the id up by name every time and do not use the "Duplicate" transition that also leads to Resolved. If neither is available from the current status, tell the user which transitions are available and ask; never force an unrelated transition.
 2. `transitionJiraIssue`, sync Jira so the dashboard shows the new status, then `addCommentToJiraIssue`: merged PRs, one-line summary of what shipped, notable accepted risks or follow-ups.
 3. Write `artifacts/08-resolve.md` with `## Jira` (transition used, comment posted) and `## Follow-ups`. `ergon done KEY resolve --artifact 08-resolve.md`.
 4. Clean up: `git -C ~/Projects/<repo> worktree remove --force ~/.ergon/work/KEY/<repo>` per repo (the user's main checkouts are untouched; the remote branch is left alone).
 5. Final message: ticket, PRs, what was decided about each feedback item, and the dashboard link.
+
+## Follow-up PRs
+
+A follow-up PR is any extra PR raised for a ticket after its PR was opened: a change that depends on the original, a docs or wording fix, a second PR in a repo that already has one. It belongs to the SAME run (same ticket key, same history item in the dashboard), even when that run is already `done` or the Jira ticket is Resolved. Never start a new run, and never overwrite `meta.prs`.
+
+- Use the ticket key the user names for it (the follow-up to CORE-1468 uses CORE-1468, even if you are working in another ticket's run at the time).
+- Do the work in its own worktree and branch from the default branch. The pipeline (tester, handler, watch) is for the run's main PRs; a follow-up is a small, hand-driven PR unless the user asks for the full flow.
+- After opening it, record it: `ergon pr KEY REPO URL NUMBER --followup --note "why it exists"`. This works on a finished run. The dashboard then shows it next to the run's PRs and marks the history item with "+N follow-up PR".
+- Keep its state current: `ergon followups KEY --refresh` reads open/merged/closed from GitHub. Run it whenever you wake for that ticket, and before the final summary of any session that touched a follow-up.
+- Say in the PR description what it depends on and the merge order.
 
 ## When things go wrong
 

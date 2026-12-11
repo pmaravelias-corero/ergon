@@ -16,6 +16,8 @@ artifact's required sections, so every stage is restartable and independent.
 ```bash
 ./install.sh            # symlinks skill, agents and `ergon` into ~/.claude and ~/.local/bin; restart Claude Code
 ergon dashboard            # http://localhost:3040 (also auto-started by the skill)
+ergon pr KEY REPO URL N --followup --note "why"   # record a follow-up PR on an existing (even finished) run
+ergon followups KEY --refresh   # list follow-up PRs and refresh their state from GitHub
 ergon open                 # start the dashboard if needed (detached) and open it in the browser
 # Windows (WSL): install.sh creates an "Ergon" shortcut on the Desktop; double-click it to start the dashboard and open it
 /ergon CORE-1234    # in Claude Code; re-run the same command to resume

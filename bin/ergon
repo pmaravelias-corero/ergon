@@ -264,12 +264,39 @@ const COMMANDS = {
     } else die('gate action: request|resolve|status|wait');
   },
   // ergon pr KEY REPO URL NUMBER  (records an opened PR)
-  pr(pos) {
+  // ergon pr KEY REPO URL NUMBER [--followup [--note "why"]]
+  // --followup records an extra PR on this run (opened after the run finished, or a second PR in a repo that
+  // already has one). It goes in meta.followups, never touches meta.prs, and works on a run that is already done.
+  pr(pos, opt) {
     const [key, repo, url, number] = pos; const s = load(key);
+    if (opt.followup) {
+      const m = String(url).match(/^https?:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/(\d+)/), n = Number(number);
+      const list = (s.meta.followups = s.meta.followups || []);
+      if (list.some((x) => x.repo === repo && x.number === n)) die(`follow-up ${repo} #${n} is already recorded on ${key}`);
+      list.push({ repo, url, number: n, host: m && m[1] === 'github.com' ? 'github' : 'unknown', slug: m ? m[2] : null, state: 'open', note: typeof opt.note === 'string' ? opt.note : '', opened: now() });
+      save(s); event(key, `Follow-up PR opened for ${repo}: ${url}${opt.note ? ' (' + opt.note + ')' : ''}`);
+      return;
+    }
     const dir = s.meta.worktrees[repo];
     const g = dir ? gitSlug(dir) : { host: 'unknown', slug: null };
     s.meta.prs[repo] = { url, number: Number(number), host: g.host, slug: g.slug, state: 'open', seen: [] };
     save(s); event(key, `PR opened for ${repo}: ${url}`);
+  },
+  // ergon followups KEY [--refresh] : list follow-up PRs; --refresh updates their state (open/merged/closed) from GitHub
+  followups(pos, opt) {
+    const [key] = pos; const s = load(key); const list = s.meta.followups || [];
+    if (opt.refresh) {
+      for (const f of list) {
+        if (f.host !== 'github' || !f.slug) continue;
+        try {
+          const j = JSON.parse(ghRetry(['pr', 'view', String(f.number), '-R', f.slug, '--json', 'state']));
+          const st = j.state === 'MERGED' ? 'merged' : j.state === 'CLOSED' ? 'closed' : 'open';
+          if (st !== f.state) { f.state = st; event(key, `Follow-up ${f.repo} #${f.number} is now ${st}`); }
+        } catch (e) { process.stderr.write(`ergon: could not refresh ${f.repo} #${f.number}\n`); }
+      }
+      save(s);
+    }
+    console.log(JSON.stringify(list, null, 2));
   },
   // ergon watch-pr KEY [--interval 60] [--timeout 3600] [--ack]
   // Exits when something needs attention. Run it with run_in_background.

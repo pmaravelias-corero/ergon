@@ -35,6 +35,8 @@
 
   /* selected run: one summary panel, then two columns */
   h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); margin:0 0 8px; }
+  #agents, #stages { height:380px; overflow:auto; }   /* constant height so the page does not shift as content grows */
+  #stages th { position:sticky; top:-1px; background:var(--card); }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
   .hero { margin-bottom:14px; }
   .hero .head { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
@@ -53,6 +55,16 @@
   button { font:inherit; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
   button.ok { background:var(--done); color:#fff; border-color:var(--done); } button.no { color:var(--failed); border-color:var(--failed); }
   .gate { border:1px solid var(--blocked); border-radius:10px; padding:12px 14px; margin-bottom:12px; background:var(--card); }
+  .md { max-height:72vh; overflow:auto; line-height:1.6; font-size:14px; }
+  .md h1,.md h2,.md h3,.md h4 { margin:14px 0 6px; line-height:1.25; text-transform:none; letter-spacing:0; color:var(--ink); } .md h1{font-size:18px} .md h2{font-size:15px;border-bottom:1px solid var(--line);padding-bottom:3px} .md h3{font-size:14px} .md h4{font-size:13px}
+  .md > :first-child { margin-top:0; } .md p { margin:6px 0; } .md ul,.md ol { margin:6px 0; padding-left:22px; } .md li { margin:2px 0; }
+  .md code { font:12px ui-monospace,monospace; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:1px 4px; }
+  .md pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin:8px 0; max-height:none; } .md pre code { border:0; padding:0; background:none; }
+  .md blockquote { margin:8px 0; padding:2px 12px; border-left:3px solid var(--line); color:var(--mute); }
+  .md table { border-collapse:collapse; margin:8px 0; font-size:12px; display:block; overflow:auto; } .md th,.md td { border:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; } .md th { background:var(--bg); }
+  .md hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
+  #art.raw { max-height:72vh; white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace,monospace; }
+  .tabs .sp { flex:1; } .tabs button.view { margin-left:auto; }
   .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; } .tabs button { padding:3px 10px; font-size:12px; } .tabs button.on { border-color:var(--running); color:var(--running); }
   a { color:var(--running); } .empty { color:var(--mute); padding:14px; text-align:center; }
   input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); width:60%; }
@@ -129,24 +141,77 @@ function renderList(runs) {
   const sig = JSON.stringify([sel, runs.map(r => [r.key, r.status, r.title, r.updated])]);
   if (sig === lastListSig || document.activeElement?.id === 'runsel') return; // do not close the dropdown while it is in use
   lastListSig = sig;
-  const opt = (r) => `<option value="${esc(r.key)}" ${r.key===sel?'selected':''}>${esc(r.key)} \u00b7 ${esc(r.status)} \u00b7 ${esc(new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' }))} \u00b7 ${esc(clip(r.title, 60))}</option>`;
+  const opt = (r) => `<option value="${esc(r.key)}" ${r.key===sel?'selected':''}>${esc(r.key)} \u00b7 ${esc(r.status)} \u00b7 ${esc(new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' }))} \u00b7 ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' \u00b7 +' + r.meta.followups.length + ' follow-up PR' + (r.meta.followups.length > 1 ? 's' : '') : ''}</option>`;
   const act = runs.filter(r => ACTIVE.has(r.status)), fin = runs.filter(r => !ACTIVE.has(r.status));
   el.innerHTML = `<label class="hist">History <select id="runsel">
     ${act.length ? `<optgroup label="In progress">${act.map(opt).join('')}</optgroup>` : ''}
     ${fin.length ? `<optgroup label="Finished">${fin.map(opt).join('')}</optgroup>` : ''}</select></label>`;
   document.getElementById('runsel').onchange = (e) => { sel = e.target.value; art = null; lastDetail = null; lastAct = null; lastListSig = null; agentsHtml = ''; artCache = { name: null, text: '' }; refresh(); };
 }
-let agentsHtml = '', artCache = { name: null, text: '' };
+let agentsHtml = '', artCache = { name: null, text: '' }, artRaw = !!localStorage.getItem('ergon.artRaw');
+function paintArt(el) { if (!el) return; el.className = artRaw ? 'raw' : 'md'; if (artRaw) el.textContent = artCache.text; else el.innerHTML = md(artCache.text); }
+
+// Small Markdown renderer for the artifact viewer (headings, lists, tables, code, quotes, inline styles).
+// Everything is HTML-escaped first, and only http(s) links are linked, so artifact text cannot inject markup.
+function md(src) {
+  const e = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inl = (t) => {
+    const codes = []; t = e(t).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    return t.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + codes[i] + '</code>');
+  };
+  const L = String(src || '').replace(/\r/g, '').split('\n'), out = [];
+  const isList = (l) => /^\s*([-*+]|\d+\.)\s+/.test(l), isTbl = (l) => /^\s*\|.*\|\s*$/.test(l), isSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  for (let i = 0; i < L.length;) {
+    const l = L[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if ((m = l.match(/^\s*```(.*)$/))) { const buf = []; i++; while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre><code>${e(buf.join('\n'))}</code></pre>`); continue; }
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { out.push(`<h${m[1].length}>${inl(m[2])}</h${m[1].length}>`); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (isTbl(l) && i + 1 < L.length && isSep(L[i + 1])) {
+      const head = cells(l); i += 2; const rows = []; while (i < L.length && isTbl(L[i])) rows.push(cells(L[i++]));
+      out.push(`<table><thead><tr>${head.map(h => `<th>${inl(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${inl(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`); continue;
+    }
+    if (/^\s*>/.test(l)) { const buf = []; while (i < L.length && /^\s*>/.test(L[i])) buf.push(L[i++].replace(/^\s*>\s?/, '')); out.push(`<blockquote>${buf.map(inl).join('<br>')}</blockquote>`); continue; }
+    if (isList(l)) {
+      const st = []; let html = '';
+      while (i < L.length) {
+        let ln = L[i];
+        if (!ln.trim()) { let j = i; while (j < L.length && !L[j].trim()) j++; if (j < L.length && (isList(L[j]) || /^\s{2,}\S/.test(L[j]))) { i = j; continue; } break; }
+        if (isList(ln)) {
+          const mm = ln.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/), ind = mm[1].replace(/\t/g, '    ').length, tag = /\d/.test(mm[2]) ? 'ol' : 'ul';
+          while (st.length && ind < st[st.length - 1].ind) { html += `</li></${st.pop().tag}>`; }
+          if (!st.length || ind > st[st.length - 1].ind) { html += `<${tag}><li>`; st.push({ ind, tag }); }
+          else if (st[st.length - 1].tag !== tag) { html += `</li></${st.pop().tag}><${tag}><li>`; st.push({ ind, tag }); }
+          else html += '</li><li>';
+          html += inl(mm[3].replace(/^\[( |x|X)\]\s+/, (_, c) => c === ' ' ? '☐ ' : '☑ ')); i++;
+        } else if (/^\s{2,}\S/.test(ln)) { html += ' ' + inl(ln.trim()); i++; }
+        else break;
+      }
+      while (st.length) html += `</li></${st.pop().tag}>`;
+      out.push(html); continue;
+    }
+    const buf = []; while (i < L.length && L[i].trim() && !/^(#{1,6}\s|\s*```|\s*>)/.test(L[i]) && !isList(L[i]) && !(isTbl(L[i]) && L[i + 1] && isSep(L[i + 1]))) buf.push(L[i++].trim());
+    out.push(`<p>${inl(buf.join(' '))}</p>`);
+  }
+  return out.join('\n');
+}
 function bindAgentToggles(el) { el.querySelectorAll('details.agent').forEach(dt => dt.ontoggle = () => agentOpen.set(dt.dataset.id, dt.open)); }
 function renderDetail(d) {
   const s = d.state, el = document.getElementById('detail');
   // keep what the user sees across a re-render, so nothing blanks or collapses while data reloads
-  const evOpen = el.querySelector('details.events')?.open, preTop = el.querySelector('#art')?.scrollTop || 0;
+  const evOpen = el.querySelector('details.events')?.open, preTop = el.querySelector('#art')?.scrollTop || 0, agTop = el.querySelector('#agents')?.scrollTop || 0, stTop = el.querySelector('#stages')?.scrollTop || 0;
   const gates = Object.entries(s.gates).filter(([,g]) => g.status === 'requested').map(([n,g]) => `
     <div class="gate"><b>Approval needed: ${esc(n)} gate.</b> Review the artifact below, then decide.
       <div style="margin-top:8px"><input type="text" id="gc" placeholder="optional comment">
       <button class="ok" onclick="gate('${esc(n)}','approved')">Approve</button>
       <button class="no" onclick="gate('${esc(n)}','rejected')">Reject</button></div></div>`).join('');
+  const fups = (s.meta.followups || []).map(f =>
+    `<span title="${esc(f.note || 'Follow-up PR')}">Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state==='merged'?'done':f.state==='closed'?'failed':'running'}">${esc(f.state)}</span></span>`).join('');
   const prs = Object.entries(s.meta.prs || {}).map(([r,p]) =>
     `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(r)} #${esc(p.number)}</a> <span class="badge s-${p.state==='merged'?'done':p.state==='closed'?'failed':'running'}">${esc(p.state)}</span></span>`).join('');
   const rows = STAGES.map(x => { const st = s.stages[x];
@@ -156,31 +221,33 @@ function renderDetail(d) {
       : esc(st.note || st.summary || '');
     const repoProg = Object.entries(st.by_repo||{}).filter(([,v])=>v.status==='running'&&v.progress).map(([r,v])=>`<div>${esc(r)}: <b>${esc(v.progress.msg)}</b> <span style="color:var(--mute)">${ago(v.progress.t)}</span></div>`).join('');
     return `<tr><td>${x}</td><td><span class="badge s-${st.status}">${st.status}</span></td><td>${st.attempts||0}</td><td>${esc(st.verdict||'')}${sub?'<br>'+sub:''}</td><td>${note}${repoProg}</td></tr>`; }).join('');
-  const arts = d.artifacts.map(a => `<button class="${a===art?'on':''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
+  const arts = d.artifacts.map(a => `<button class="${a===art?'on':''}" data-a="${esc(a)}">${esc(a)}</button>`).join('') + (d.artifacts.length ? `<button class="view" id="rawtog" title="Switch between rendered Markdown and the raw text">${artRaw ? 'Rendered' : 'Raw'}</button>` : '');
   el.innerHTML = `${gates}
     <div class="panel hero">
       <div class="head"><div class="name"><b>${esc(s.key)}</b>${esc(s.title)}</div><span class="badge s-${s.status}">${esc(s.status)}</span></div>
       <div class="meta">${jiraMeta(s)}</div>
-      <div class="meta"><span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}</div>
+      <div class="meta"><span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}${fups}</div>
       ${mismatch(s) ? `<div class="mismatch">${esc(mismatch(s))}</div>` : ''}
       ${pipe(s, true)}
     </div>
     <div class="cols">
       <div class="stack"><div><h2>Agents</h2><div class="panel" id="agents"><span class="empty">loading...</span></div></div></div>
       <div class="stack">
-        <div><h2>Stages</h2><div class="panel"><table><tr><th>Stage</th><th>Status</th><th>Tries</th><th>Verdict</th><th>Note</th></tr>${rows}</table></div></div>
-        <div><h2>Artifacts</h2><div class="panel"><div class="tabs" id="tabs">${arts||'<span class="empty">none yet</span>'}</div><pre id="art"></pre></div></div>
+        <div><h2>Stages</h2><div class="panel" id="stages"><table><tr><th>Stage</th><th>Status</th><th>Tries</th><th>Verdict</th><th>Note</th></tr>${rows}</table></div></div>
       </div>
     </div>
+    <div style="margin-top:14px"><h2>Artifacts</h2><div class="panel"><div class="tabs" id="tabs">${arts||'<span class="empty">none yet</span>'}</div><div id="art" class="md"></div></div></div>
     <details class="panel events" style="margin-top:14px"><summary>Events (${d.events.length})</summary>
       ${d.events.slice().reverse().map(e => `<div class="ev ${e.level}"><b>${esc(e.t.slice(11,19))}</b> ${esc(e.msg)}</div>`).join('')}</details>`;
-  el.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { art = b.dataset.a; showArt(); el.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x===b)); });
+  el.querySelectorAll('#tabs button[data-a]').forEach(b => b.onclick = () => { art = b.dataset.a; showArt(); el.querySelectorAll('#tabs button[data-a]').forEach(x => x.classList.toggle('on', x===b)); });
+  const tog = el.querySelector('#rawtog'); if (tog) tog.onclick = () => { artRaw = !artRaw; localStorage.setItem('ergon.artRaw', artRaw ? '1' : ''); tog.textContent = artRaw ? 'Rendered' : 'Raw'; paintArt(el.querySelector('#art')); };
   if (!art && d.artifacts.length) art = d.artifacts[d.artifacts.length - 1];
   if (agentsHtml) { const ag = el.querySelector('#agents'); ag.innerHTML = agentsHtml; bindAgentToggles(ag); }
+  el.querySelector('#agents').scrollTop = agTop; el.querySelector('#stages').scrollTop = stTop;
   if (evOpen) el.querySelector('details.events').open = true;
   const pre = el.querySelector('#art');
-  if (art && artCache.name === art) { pre.textContent = artCache.text; pre.scrollTop = preTop; }
-  if (art) { el.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x.dataset.a===art)); showArt(); }
+  if (art && artCache.name === art) { paintArt(pre); pre.scrollTop = preTop; }
+  if (art) { el.querySelectorAll('#tabs button[data-a]').forEach(x => x.classList.toggle('on', x.dataset.a===art)); showArt(); }
 }
 
 // Agent history. Built from the condensed transcript summary (files touched, how much it read and ran),
@@ -191,7 +258,7 @@ function renderAgents(a, d) {
   if (!a.agents.length) { el.innerHTML = agentsHtml = '<span class="empty">No agent activity found for this run yet.</span>'; return; }
   const s = d.state, lastOfStage = {};
   a.agents.forEach(x => { lastOfStage[AGENT_STAGE[x.agent] || x.agent] = x.id; });
-  const list = a.agents.slice().reverse();
+  const list = a.agents.slice().reverse(), keepTop = el.scrollTop;
   el.innerHTML = list.map((x, i) => {
     const stage = AGENT_STAGE[x.agent] || '';
     const st = s.stages[stage] || {};
@@ -216,7 +283,7 @@ function renderAgents(a, d) {
           : (x.notes.length ? `<div class="ms">${esc(clip(x.notes[x.notes.length-1].text, 220))}</div>` : '')}
       </div></details>`;
   }).join('');
-  agentsHtml = el.innerHTML; bindAgentToggles(el);
+  agentsHtml = el.innerHTML; bindAgentToggles(el); el.scrollTop = keepTop;
 }
 async function updateActivity(force) {
   if (!sel || !curDetail || !document.getElementById('agents')) return;
@@ -229,7 +296,7 @@ async function showArt() {
   const name = art, r = await fetch(`/api/runs/${sel}/artifact?name=${encodeURIComponent(name)}`), text = await r.text();
   if (name !== art) return;                                   // user switched tab while loading
   const pre = document.getElementById('art');
-  if (artCache.name !== name || artCache.text !== text) { artCache = { name, text }; if (pre) pre.textContent = text; }
+  if (artCache.name !== name || artCache.text !== text) { artCache = { name, text }; if (pre) paintArt(pre); }
 }
 async function gate(name, decision) {
   const comment = document.getElementById('gc').value;
