@@ -19,6 +19,7 @@ ergon dashboard            # http://localhost:3040 (also auto-started by the ski
 ergon pr KEY REPO URL N --followup --note "why"   # record a follow-up PR on an existing (even finished) run
 ergon followups KEY --refresh   # list follow-up PRs and refresh their state from GitHub
 ergon open                 # start the dashboard if needed (detached) and open it in the browser
+ergon open KEY             # open the run's worktrees in VS Code (one window, one root per repo); --repo R, --editor CMD, --print
 ergon push KEY REPO        # push a ticket branch: right credentials per remote, never forced, never the default branch, tested-SHA gate
 # Windows (WSL): install.sh creates an "Ergon" shortcut on the Desktop; double-click it to start the dashboard and open it
 /ergon CORE-1234    # in Claude Code; re-run the same command to resume

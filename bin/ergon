@@ -443,8 +443,19 @@ const COMMANDS = {
       try { const s = JSON.parse(fs.readFileSync(statePath(k), 'utf8')); console.log(`${s.key}\t${s.status}\t${s.current}\t${s.title}`); } catch { /* skip */ }
     }
   },
-  // ergon open: start the dashboard if it is not running (detached, survives this shell) and open it in the browser.
+  // ergon open KEY [--repo R] [--editor CMD] [--print]: open a run's worktrees in VS Code (several repos become one
+  // multi-root window). With no KEY: start the dashboard if it is not running (detached) and open it in the browser.
   open(pos, opt) {
+    if (pos[0] && /^[A-Z][A-Z0-9]+-\d+$/.test(pos[0])) {
+      const s = load(pos[0]), wanted = opt.repo ? String(opt.repo).split(',') : null;
+      const dirs = Object.entries(s.meta.worktrees || {}).filter(([r, d]) => (!wanted || wanted.includes(r)) && d && fs.existsSync(d)).map(([, d]) => d);
+      if (!dirs.length) die(`no worktrees on disk for ${s.key}${wanted ? ` (repo ${wanted.join(',')})` : ''}; they exist from the locate stage until resolve`);
+      if (opt.print) { console.log(dirs.join('\n')); return; }
+      const editor = opt.editor || process.env.ERGON_EDITOR || 'code';
+      try { spawn(editor, dirs, { detached: true, stdio: 'ignore' }).unref(); console.log(`opened in ${editor}:\n  ${dirs.join('\n  ')}`); }
+      catch { die(`could not run '${editor}'; open these folders yourself:\n  ${dirs.join('\n  ')}`); }
+      return;
+    }
     const port = Number(opt.port || process.env.PORT || 3040), url = `http://localhost:${port}`;
     const up = () => new Promise((res) => { const r = require('http').get(`${url}/api/runs`, { timeout: 1500 }, (x) => { x.resume(); res(x.statusCode === 200); }); r.on('error', () => res(false)); r.on('timeout', () => { r.destroy(); res(false); }); });
     (async () => {
@@ -477,6 +488,7 @@ if (!cmd || cmd === 'help' || cmd === '--help' || !COMMANDS[cmd]) {
 
 Use these yourself:
   ergon open                 start the dashboard if needed and open it in the browser
+  ergon open KEY             open that run's worktrees in VS Code (multi-root if several repos)
   ergon list                 list runs and their stage
   ergon show KEY             full state of one run (JSON)
 
@@ -485,7 +497,7 @@ Used by the /ergon skill and its agents; you rarely need them:
   if (all) console.log(`\nAll commands:\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
   process.exit(cmd && !['help', '--help', '--all'].includes(cmd) ? 1 : 0);
 }
-const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push']);
+const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push', 'open']);
 const gateWait = cmd === 'gate' && pos[2] === 'wait';
 if (UNLOCKED.has(cmd) || gateWait || !/^[A-Z][A-Z0-9]+-\d+$/.test(pos[0] || '') || !fs.existsSync(runDir(pos[0]))) COMMANDS[cmd](pos, opt);
 else withLock(runDir(pos[0]), () => COMMANDS[cmd](pos, opt));
