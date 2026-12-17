@@ -310,7 +310,17 @@ function md(src) {
   return out.join('\n');
 }
 function bindAgentToggles(el) { el.querySelectorAll('details.agent').forEach(dt => dt.ontoggle = () => agentOpen.set(dt.dataset.id, dt.open)); }
+// Re-rendering replaces the whole detail DOM, which briefly shortens the page and makes the browser clamp the window
+// scroll to the top. Hold the height and restore the scroll position around every re-render.
 function renderDetail(d) {
+  const el = document.getElementById('detail'), y = window.scrollY, h = el.offsetHeight;
+  if (h) el.style.minHeight = h + 'px';
+  try { renderDetailInner(d); } finally {
+    window.scrollTo(0, y);
+    requestAnimationFrame(() => { window.scrollTo(0, y); el.style.minHeight = ''; });
+  }
+}
+function renderDetailInner(d) {
   const s = d.state, el = document.getElementById('detail');
   // keep what the user sees across a re-render, so nothing blanks or collapses while data reloads
   const evOpen = el.querySelector('details.events')?.open, preTop = el.querySelector('#art')?.scrollTop || 0, agTop = el.querySelector('#agents')?.scrollTop || 0, stTop = el.querySelector('#stages')?.scrollTop || 0;
