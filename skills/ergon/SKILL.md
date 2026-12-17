@@ -13,7 +13,7 @@ Argument: a ticket key. If the run already exists (`ergon show KEY` succeeds), R
 
 ## Ground rules
 
-- Never merge a PR, never force-push, never push to the default branch, never delete remote branches.
+- Never merge a PR, never force-push (the one standing-approved exception is `--force-with-lease` on the ticket's own feature branch after a rebase, no need to ask), never push to the default branch, never delete remote branches.
 - Push only with `ergon push KEY REPO` (right credentials per remote, never forced, never the default branch, HEAD must be the tested commit). For a docs-only feedback round with no tester run, `ergon push KEY REPO --allow-untested "why"` is allowed and is logged.
 - Keep PRs minimal: only the fix. No new tests, test tooling, test config or dependencies unless a reviewer explicitly asks (then in a separate commit). Never let a stage install libraries or run slow installs it can avoid; reuse the existing node_modules. Tell every sub-agent this in its prompt only if it is not already in its agent file.
 - Never clone anything outside `~/Projects` without the user's explicit approval for that specific repo (the scout reports Clone requests; you ask).
@@ -46,7 +46,7 @@ If `NEEDS_INFO`: show the user the open questions (AskUserQuestion, with the ana
 Prompt: `RUN_DIR`, `PROFILE`, `ERGON_ROOT`. Then read only the `## Affected repos` and `## Clone requests` sections.
 - For each Clone request ask the user (AskUserQuestion: the repo, the URL, why it is needed). Approved: `git clone <url> ~/Projects/<repo>`. Declined: re-run scout with a note that the repo is unavailable, or `ergon block`.
 - `ergon set KEY repos=<a,b> base=<default branch> branch=<name>`. Branch name: `<bugfix|feature>/KEY-<kebab-summary, max 5 words>` (bugfix for Jira type Bug, else feature, per the profile).
-- Create a worktree per repo: `git -C ~/Projects/<repo> fetch origin && git -C ~/Projects/<repo> worktree add -b <branch> ~/.ergon/work/KEY/<repo> origin/<base>`. If a branch or PR for the ticket already exists (scout's Existing work), ask the user whether to continue it or start fresh. Record `ergon set KEY worktree.<repo>=<path>`.
+- Create a worktree per repo: first `git -C ~/Projects/<repo> fetch origin` and CHECK that it succeeded (ALWAYS load the key first, before any fetch or other git network call, in the same shell command and never piped: `eval "$(sed -n '/^perma_ssh() {/,/^}/p' ~/.bashrc)"; perma_ssh >/dev/null 2>&1; git -C ... fetch origin`; piping `perma_ssh` runs it in a subshell and the agent socket is lost; never continue on a failed fetch or a stale ref; user rule, 2026-12-17), then `git -C ~/Projects/<repo> worktree add -b <branch> ~/.ergon/work/KEY/<repo> origin/<base>`. Never branch from the local `<base>`. Fetch again and check `git rev-list --count HEAD..origin/<base>` before pushing or opening any PR; if it moved, catch up with `git rebase origin/<base>`, never `git merge origin/<base>` (merge commits wreck the history; user rule, 2026-12-15). Rebasing an already-pushed branch needs a force-push, and that is standing-approved (user rule, 2026-12-15: "after rebasing and resolving conflicts, always force-push"; do not ask): use `--force-with-lease=<ref>:<old sha>` on the ticket's own feature branch only, never plain `--force`, never the default branch, never someone else's branch. Re-fetch right before pushing. If a branch or PR for the ticket already exists (scout's Existing work), ask the user whether to continue it or start fresh. Record `ergon set KEY worktree.<repo>=<path>`.
 - `ergon done KEY locate --artifact 02-scope.md --summary "<repos>"`.
 
 ## Stage 3: plan (agent `ergon-planner`) and the plan gate
@@ -64,7 +64,7 @@ For each repo (run repos in parallel when the plan says they are independent, ot
 2. `ergon start KEY test --repo R`. Agent `ergon-tester` with `RUN_DIR REPO WORKTREE PROFILE ERGON_ROOT`. It must be a fresh agent, not the implementer. Read its `## Verdict` first line and `## Tested commit`:
    `ergon done KEY test --repo R --artifact 05-test-report-R.md --verdict <PASS|FAIL|BLOCKED> --tested-sha <sha>`.
    After the tester returns, if its `### Stack notes` contain something the recipe lacks, add it to `profiles/stacks/<repo>.md` (create the file if absent) in the ergon repo.
-3. `FAIL`: loop back to step 1 (the implementer reads the test report). Maximum 3 implement/test cycles per repo; after that `ergon fail` and ask the user.
+3. `FAIL`: loop back to step 1 (the implementer reads the test report). Read the report's `### Failing tests` (names, errors, consistent or flaky) and pass the names to the implementer; never re-run a suite just to find out what failed. Surface every `flaky` entry to the user in one line, even on PASS, so it is not decided silently. Re-run the tester only after the code changed. Maximum 3 implement/test cycles per repo; after that `ergon fail` and ask the user.
 4. `BLOCKED`: do not loop. Show the user what is missing (docker down, host unreachable, profile unconfigured, credentials a criterion needs) and either wait for them to fix it and re-run the tester, or `ergon block`. SSP is BLOCKED until its profile is configured; that is intended.
 5. A PASS is only valid for the exact commit tested. If anything is committed afterward, the tester must run again.
 
@@ -73,12 +73,13 @@ Tell the user each repo's verdict as it lands.
 ## Stage 6: pull request, per repo (agent `ergon-pr-opener`)
 
 `ergon start KEY pr --repo R` refuses unless the test verdict is PASS for every repo and HEAD equals the tested SHA. Only after it succeeds spawn `ergon-pr-opener` with `RUN_DIR REPO WORKTREE BRANCH BASE PROFILE`. Then `ergon done KEY pr --repo R --artifact 06-pr-R.md` and `ergon pr KEY R <url> <number>`. For multi-repo changes, give each PR body the links of the others and the merge order.
-Post the PR link(s) as a Jira comment (`addCommentToJiraIssue`): "PR opened: <url>". 
+Post the PR link(s) as a Jira comment (`addCommentToJiraIssue`): "PR opened: <url>".
+Then move the ticket to "In Review": `getTransitionsForJiraIssue`, look the id up by name (it was 31 from In Progress), `transitionJiraIssue`, then sync Jira. Do this as soon as the PR is raised, every run (user requirement, 2026-12-14). 
 
 ## Stage 7: feedback loop (agent `ergon-pr-handler`)
 
 Then repeat (call `ergon start KEY feedback` at the start of each round so the stage shows as running while you work):
-1. Run `ergon watch-pr KEY --interval 60 --timeout 3600` with run_in_background (it exits when something needs attention). Tell the user you are watching and that they can keep working. When it exits, read its JSON `reason`:
+1. Run `ergon watch-pr KEY --interval 30 --timeout 3600` with run_in_background (it exits when something needs attention). Tell the user you are watching and that they can keep working. When it exits, read its JSON `reason`:
    - `new_feedback` or `checks_failed`: spawn `ergon-pr-handler` per affected repo (`RUN_DIR REPO WORKTREE PR ROUND` plus the ids). Register `ergon done KEY feedback --artifact 07-feedback-R-roundN.md` after each round. Read its `## Needs human` section: if non-empty, ask the user, then handle their decision (or send the agent back with their instruction). Then `ergon watch-pr KEY --ack` so your own replies are not seen as new feedback, and loop.
    - `merged`: close the feedback stage first with `ergon done KEY feedback --artifact <latest 07-feedback-*.md or the last round's> --summary "<n rounds, merged>"` (never leave it `running`, and do not call `ergon start KEY feedback` again after the merge), then go to stage 8.
    - `closed_unmerged`: stop; `ergon block KEY feedback --note "PR closed without merge"` and tell the user.
@@ -89,12 +90,20 @@ Then repeat (call `ergon start KEY feedback` at the start of each round so the s
 
 ## Stage 8: resolve (you do this one)
 
-Allowed only when all PRs are merged (`ergon start KEY resolve` enforces it).
+Allowed only when all PRs are merged (`ergon start KEY resolve` enforces it for the main PRs). Follow-up PRs (`ergon pr --followup`) count too: run `ergon followups KEY --refresh` and do not resolve while any follow-up is still open (user rule, 2026-12-15).
 1. `getTransitionsForJiraIssue`, find the transition to the profile's `resolved_transition` ("Resolved"). Bugs offer "Resolved"; Stories do not, so for a Story use "Complete" (user decision, 2026-12-10) and set the required field Development Resolution to "Done/Fixed" (customfield_10047, option id 10269; look it up with `expand=transitions.fields` if it fails). For a Bug, "Resolved" requires Development Resolution (Done/Fixed, id 10269), Root Cause (customfield_10046) and Fixed in Build # (customfield_10048, a number); ask the user for Root Cause and the build number with AskUserQuestion, never guess them. Transition ids depend on the current status, so look the id up by name every time and do not use the "Duplicate" transition that also leads to Resolved. If neither is available from the current status, tell the user which transitions are available and ask; never force an unrelated transition.
 2. `transitionJiraIssue`, sync Jira so the dashboard shows the new status, then `addCommentToJiraIssue`: merged PRs, one-line summary of what shipped, notable accepted risks or follow-ups.
 3. Write `artifacts/08-resolve.md` with `## Jira` (transition used, comment posted) and `## Follow-ups`. `ergon done KEY resolve --artifact 08-resolve.md`.
-4. Clean up: `git -C ~/Projects/<repo> worktree remove --force ~/.ergon/work/KEY/<repo>` per repo (the user's main checkouts are untouched; the remote branch is left alone).
+4. Clean up: `git -C ~/Projects/<repo> worktree remove --force ~/.ergon/work/KEY/<repo>` per repo (the user's main checkouts are untouched; the remote branch is left alone). If removal fails with permission errors, files in the worktree are root-owned (a container wrote into it). Never use `sudo`. Check `find <worktree> -user root | head`, delete them with a throwaway container (`docker run --rm -v <worktree>:/w alpine sh -c 'rm -rf /w/<path>'`, naming only the root-owned paths found), then retry the worktree remove and run `git -C ~/Projects/<repo> worktree prune`.
 5. Final message: ticket, PRs, what was decided about each feedback item, and the dashboard link.
+
+## Deployment model: every change must be backwards compatible (user rule, 2026-12-17)
+
+A merged PR is deployed first to the dev-tier environments, then gated for promotion to stage and production. The shell and each CORElet are deployed separately, so any change must keep working against the old and the new version of the other side until it has reached production. Introduce the new approach alongside the old one, mark the old one deprecated, migrate the other components, and remove the old path only after full promotion (a later ticket). Consequences for every stage:
+- Shared-contract changes (corelet-shell menu fields, props, exposed modules, API shapes, flags) land and merge first, additive only; CORElet PRs that use them are raised afterwards and must still work against a shell that lacks the change (feature-detect, flag off by default).
+- Plan the merge order explicitly (shell first, then CORElets) and say it in each PR body. A repo that depends on an unmerged PR cannot be tested against `origin/main` alone: the tester uses the shell branch or a local stack with it.
+- The new-UI flag is `SHELL_FLAG_NEW_UI` (chart `flags.NEW_UI`), off by default and set on only in `gitops/overlays/md-dev` of corelet-shell; do not turn it on elsewhere.
+- Local clones in `~/Projects` are often stale: always fetch (with `perma_ssh`, run unpiped in the same shell as the git command) and have analysts and scouts read `origin/main` (`git show`, `git grep origin/main`), never the checked-out tree, before concluding that code is missing or unmerged.
 
 ## Follow-up PRs
 

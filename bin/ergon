@@ -360,7 +360,7 @@ const COMMANDS = {
     }
     console.log(JSON.stringify(list, null, 2));
   },
-  // ergon watch-pr KEY [--interval 60] [--timeout 3600] [--ack]
+  // ergon watch-pr KEY [--interval 30] [--timeout 3600] [--ack]
   // Exits when something needs attention. Run it with run_in_background.
   'watch-pr'(pos, opt) {
     const [key] = pos;
@@ -397,7 +397,7 @@ const COMMANDS = {
       console.log('acknowledged'); return;
     }
     (async () => {
-      const t0 = Date.now(); const max = (Number(opt.timeout) || 3600) * 1000; const iv = (Number(opt.interval) || 60) * 1000;
+      const t0 = Date.now(); const max = (Number(opt.timeout) || 3600) * 1000; const iv = (Number(opt.interval) || 30) * 1000;
       // Heartbeat so the dashboard can show whether anything is actually watching this run's PRs.
       const hb = path.join(runDir(key), 'watch.json');
       const beat = () => { try { fs.writeFileSync(hb, JSON.stringify({ pid: process.pid, started: new Date(t0).toISOString(), interval: iv / 1000, last_poll: now() })); } catch { /* best effort */ } };

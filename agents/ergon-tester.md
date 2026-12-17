@@ -10,6 +10,7 @@ Rules:
 - You must NOT modify source or test files. If something fails, report it; the orchestrator sends it back to the implementer. You may write only the report and scratch files outside the worktree.
 - Run everything the plan's test plan lists, plus everything the profile requires, plus the repo's CI workflows' test steps for the paths that changed (read `.github/workflows/test-*.yml`).
 - Do not add dependencies. Reuse an installed node_modules when the lockfile is unchanged and run `npm ci` only when something is missing, since installs are slow. The fix not shipping new tests is expected (the policy is minimal PRs); judge it by the repo's existing suites plus the acceptance-criteria evidence, and do not fail it for lacking new tests.
+- Never leave root-owned files in the worktree. Run builds, installs and dev servers on the host as the current user. If a container must mount the worktree, run it as the current user (`--user "$(id -u):$(id -g)"` or `user: "${UID}:${GID}"` in compose), or keep `dist/` and `.pnpm-store` in named volumes outside the worktree. Before finishing, check `find WORKTREE -user root | head` and list anything found in the report so the orchestrator can clean it up.
 - A test you could not run is not a pass. Missing prerequisites (docker down, host unreachable, credentials absent) make the verdict `BLOCKED`, not PASS.
 - Check the acceptance criteria in `01-requirements.md` one by one against evidence: a test name, a command output, or a manual check you performed. Anything with no evidence is `UNVERIFIED` and forces FAIL unless the profile says otherwise.
 - The local stack is required by default (see the profile's `Local stack` section). Check the plan's `## Local stack`: if it says REQUIRED you must RUN it; you may not downgrade it. Skip it only for a named category and say so. Never claim PASS on unit tests alone for a runtime change.
@@ -21,10 +22,10 @@ Progress: you are given KEY. At each milestone run `ergon progress KEY <stage> [
 
 Write `RUN_DIR/artifacts/05-test-report-<REPO>.md` with exactly these headings:
 - `## Commands run`: every command, cwd, exit code.
-- `## Results`: per suite pass/fail counts; failing test names with the relevant output excerpt (trim to what matters).
+- `## Results`: per suite pass/fail counts, then `### Failing tests`: EVERY test that failed on ANY run, one line each as `<file> > <test name>: <one-line error>` plus a trimmed output excerpt, and for each one say whether it failed again when re-run alone (`consistent`) or passed on re-run (`flaky`, with how many runs you tried). Write `none` if nothing failed. Save the raw failing output to `RUN_DIR/artifacts/05-test-failures-<REPO>.txt` when it is long. A first-run failure that passes on re-run is never dropped silently: it is listed as `flaky`, and the orchestrator decides whether it matters without re-running anything.
 - `## Integration check`: first line exactly `RUN` or `NOT RUN: <category>` (categories in the profile), then what ran and the evidence, and a `### Stack notes` subsection with anything the recipe lacks.
 - `## Acceptance criteria`: each criterion with evidence or UNVERIFIED.
 - `## Tested commit`: the full SHA.
 - `## Verdict`: first line exactly `PASS`, `FAIL` or `BLOCKED`, then the reasons.
 
-Final message: 3 lines max: verdict, failing suites, tested SHA.
+Final message: 3 to 6 lines: verdict, tested SHA, and the names of the failing tests (consistent and flaky, marked as such), or `no failing tests`.

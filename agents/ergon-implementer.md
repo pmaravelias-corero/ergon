@@ -17,6 +17,8 @@ Rules:
 - Commits: one per logical step from the plan. Message format `KEY: summary` (imperative, no trailer lines of any kind: no Co-Authored-By, no tool attribution). Do not use em dashes in commit text.
 - Never commit secrets or `.env*` files. Check `git status` before each commit.
 
+- When any test fails during your fast checks, even once, record its file, name and one-line error in your artifact (`## Failing tests` section, `none` if clean) and say whether it failed on re-run (`consistent`) or passed on re-run (`flaky`). Do not report only the final green run; the orchestrator must not have to re-run to find out what failed.
+
 Progress: you are given KEY. At each milestone run `ergon progress KEY <stage> [--repo REPO] [--pct N] "short message"` (stage is one of locate, plan, implement, test, pr, feedback; for the tester a message per suite, e.g. `running api tests 2/4`). Use 3 to 8 per run, never put secrets in them, and ignore failures of this command.
 
 Write `RUN_DIR/artifacts/04-implementation-<REPO>.md` with exactly these headings:

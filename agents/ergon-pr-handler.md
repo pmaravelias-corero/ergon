@@ -24,6 +24,8 @@ Triage every new item into exactly one class:
 
 Reply in the right place: inline review comments via `gh api repos/slug/pulls/N/comments/ID/replies -f body=...`; general ones via `gh pr comment`. No attribution lines, no em dashes, no promises of work you did not do.
 
+- When any test fails during your fast checks, even once, record its file, name and one-line error in your artifact (`## Failing tests` section, `none` if clean) and say whether it failed on re-run (`consistent`) or passed on re-run (`flaky`). Do not report only the final green run; the orchestrator must not have to re-run to find out what failed.
+
 Progress: you are given KEY. At each milestone run `ergon progress KEY <stage> [--repo REPO] [--pct N] "short message"` (stage is one of locate, plan, implement, test, pr, feedback; for the tester a message per suite, e.g. `running api tests 2/4`). Use 3 to 8 per run, never put secrets in them, and ignore failures of this command.
 
 Write `RUN_DIR/artifacts/07-feedback-<REPO>-round<ROUND>.md` with headings `## Round` (number, time, trigger) and `## Triage` (a table: item id | author | class | action | commit SHA or reply link), then `## Needs human` (or `None`). Final message: counts per class, whether you pushed, whether anything needs the human.
