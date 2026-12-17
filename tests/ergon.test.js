@@ -42,6 +42,12 @@ test('a PASS needs an Integration check and cannot skip a REQUIRED stack', () =>
   ok(ergon('done', 'CORE-9001', 'test', '--repo', 'demo', '--artifact', 't4.md', '--verdict', 'BLOCKED', '--tested-sha', 'abc'));
 });
 
+test('MANUAL passes a REQUIRED stack only with the recorded manual verification', () => {
+  const pass = (n) => ergon('done', 'CORE-9001', 'test', '--repo', 'demo', '--artifact', n, '--verdict', 'PASS', '--tested-sha', 'abc');
+  art('CORE-9001', 't5.md', report('## Integration check\nMANUAL: verified by the user\n')); fails(pass('t5.md'), /manual verification/);
+  art('CORE-9001', '05-manual-verification-demo.md', 'The user said: checked by hand.\n'); ok(pass('t5.md'));
+});
+
 test('a skip is allowed only when the plan allows it', () => {
   ok(ergon('init', 'CORE-9002')); ok(ergon('set', 'CORE-9002', 'repos=demo'));
   art('CORE-9002', '03-plan.md', plan('## Local stack\ndemo: NOT REQUIRED: docs-only\n')); ok(ergon('done', 'CORE-9002', 'plan', '--artifact', '03-plan.md'));

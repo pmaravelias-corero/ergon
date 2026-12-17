@@ -32,6 +32,10 @@ The stack may be skipped ONLY for one of these categories, named exactly in the 
 
 The planner decides `<repo>: REQUIRED` or `<repo>: NOT REQUIRED: <category>` in the plan's `## Local stack` section, and the tester may not downgrade a REQUIRED stack to a skip. The CLI refuses a PASS that has no `## Integration check` section, or that skips a stack the plan marked REQUIRED.
 
+### Manual verification by the user
+
+The user may check the stack criteria by hand (they log in, which a headless run cannot) and ask for that to count. The orchestrator then writes `artifacts/05-manual-verification-<repo>.md` (the user's own words verbatim, the date, which stack and commit they looked at, any scope they stated; never wider than what they said) and tells the tester. The tester skips the stack and the browser for those criteria, still runs all suites, and may report `## Integration check` first line `MANUAL: verified by the user` with a PASS. The CLI accepts `MANUAL` only when that file exists.
+
 ### Procedure
 
 1. Read `profiles/stacks/<repo>.md` if it exists; it holds the exact recipe and the pitfalls already found. Otherwise derive it from the repo's `docker-compose.dev.yml`, `README.md` and `CLAUDE.md`, and `~/Projects/core-scripts/core-local-deploy/core-local-deploy.sh`. Always build and run from the WORKTREE, never the main checkout.

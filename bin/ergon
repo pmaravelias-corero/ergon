@@ -195,6 +195,11 @@ const COMMANDS = {
       const planFile = path.join(runDir(key), 'artifacts', '03-plan.md');
       const ps = fs.existsSync(planFile) ? planStack(fs.readFileSync(planFile, 'utf8'), opt.repo) : null;
       if (/^RUN\b/.test(first)) { /* ok */ }
+      else if (/^MANUAL\b/.test(first)) {
+        // The user checked the stack criteria by hand and asked for that to count. The orchestrator records it first.
+        const mf = path.join(runDir(key), 'artifacts', `05-manual-verification-${opt.repo}.md`);
+        if (!opt.repo || !fs.existsSync(mf)) die(`"MANUAL" needs the user's manual verification recorded in artifacts/05-manual-verification-${opt.repo || '<repo>'}.md (the orchestrator writes it from the user's own words)`);
+      }
       else {
         const m = first.match(/^NOT RUN:\s*([a-z-]+)/);
         if (!m || !SKIP_CATEGORIES.includes(m[1])) die(`Integration check first line must be "RUN" or "NOT RUN: <${SKIP_CATEGORIES.join('|')}>", got: ${first.slice(0, 60)}`);
