@@ -45,6 +45,10 @@
   .meta .badge { color:var(--ink); } .meta .trail { color:var(--ink); } .meta .arrow { color:var(--mute); padding:0 2px; }
   .meta .stale, .stale { color:var(--blocked); }
   .mismatch { color:var(--blocked); font-size:12px; margin-top:6px; }
+  .archived { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 14px; margin-bottom:12px; border:1px solid var(--blocked); border-left-width:4px; border-radius:8px; background:color-mix(in srgb, var(--blocked) 12%, var(--card)); }
+  .archived b { font-weight:600; color:var(--blocked); }
+  .archived .sub { color:var(--mute); font-size:12px; }
+  button.arch { font-size:12px; padding:3px 10px; margin-left:8px; cursor:pointer; }
   .cols { display:grid; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); gap:14px; align-items:start; }
   @media (max-width: 1000px) { .cols { grid-template-columns: 1fr; } }
   .stack > * + * { margin-top:14px; }
@@ -104,9 +108,7 @@
   .card .labels { font-size:9px; letter-spacing:-.2px; }
   .prinfo { font-size:12px; } .prinfo .s-done,.prinfo .s-failed,.prinfo .s-blocked,.prinfo .s-pending { }
   .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
-  .chip { padding:4px 12px; border:1px solid var(--line); border-radius:99px; background:var(--card); color:var(--ink); text-decoration:none; font-size:13px; }
-  .chip.on { border-color:var(--running); } .chip .badge { margin-left:6px; font-size:10px; }
-  .bar .hist { margin-left:auto; }
+  .bar .hist { margin-left:0; }
 </style>
 </head>
 <body>
@@ -191,14 +193,17 @@ function applyRoute() {
 let lastListSig = null;
 function renderList(runs) {
   const el = document.getElementById('list');
-  const sig = JSON.stringify([sel, runs.map(r => [r.key, r.status, r.title, r.updated, openFollowups(r).length])]);
+  const sig = JSON.stringify([sel, runs.map(r => [r.key, r.status, r.title, r.updated, openFollowups(r).length, !!r.archive])]);
   if (sig === lastListSig || document.activeElement?.id === 'runsel') return; // do not close the dropdown while it is in use
   lastListSig = sig;
-  const act = runs.filter(inProgress), fin = runs.filter(r => !inProgress(r));
-  const chips = act.map(r => `<a class="chip ${r.key === sel ? 'on' : ''}" href="#/runs/${esc(r.key)}">${esc(r.key)}<span class="badge s-${esc(r.status)}">${esc(r.status)}</span></a>`).join('');
-  const opt = (r) => `<option value="${esc(r.key)}" ${r.key === sel ? 'selected' : ''}>${esc(r.key)} · ${esc(new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' }))} · ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' · +' + r.meta.followups.length + ' follow-up' : ''}</option>`;
-  const hist = fin.length ? `<label class="hist">History <select id="runsel"><option value="" ${fin.some(r => r.key === sel) ? '' : 'selected'}>Finished runs (${fin.length})</option>${fin.map(opt).join('')}</select></label>` : '';
-  el.innerHTML = (chips || '<span class="none">No run in progress.</span>') + hist;
+  const act = runs.filter(inProgress), arc = runs.filter(r => !inProgress(r) && r.archive), fin = runs.filter(r => !inProgress(r) && !r.archive);
+  const fmt = (r, lead) => `<option value="${esc(r.key)}" ${r.key === sel ? 'selected' : ''}>${esc(r.key)} · ${esc(lead)} · ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' · +' + r.meta.followups.length + ' follow-up' : ''}</option>`;
+  const day = (r) => new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' });
+  const grp = (label, rs, lead) => rs.length ? `<optgroup label="${esc(label)} (${rs.length})">${rs.map(r => fmt(r, lead(r))).join('')}</optgroup>` : '';
+  const none = runs.some(r => r.key === sel) ? '' : `<option value="" selected>Select a run (${runs.length})</option>`;
+  el.innerHTML = runs.length
+    ? `<label class="hist">Run <select id="runsel" class="${act.some(r => r.key === sel) ? 'live' : ''}">${none}${grp('In progress', act, r => r.status)}${grp('Finished', fin, day)}${grp('Archived', arc, r => new Date(r.archive.at).toLocaleDateString([], { month:'short', day:'numeric' }))}</select></label>`
+    : '<span class="none">No runs yet.</span>';
   const sl = document.getElementById('runsel'); if (sl) sl.onchange = (e) => { if (e.target.value) location.hash = '#/runs/' + e.target.value; };
 }
 
@@ -309,6 +314,14 @@ function md(src) {
   }
   return out.join('\n');
 }
+const archivedText = (a) => (a.reason === 'auto' ? `This run was archived after ${a.days} days` : 'This run was manually archived') + ` (${new Date(a.at).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}).`;
+const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+async function archiveAct(action) {
+  if (action === 'archive' && !confirm(`Archive ${sel}? Its artifacts and events are packed into one file and removed from view. You can unarchive it later.`)) return;
+  const r = await fetch('/api/archive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: sel, action }) });
+  if (!r.ok) { let m = ''; try { m = (await r.json()).error; } catch { /* none */ } alert(`${action} failed: ${m || r.status}`); }
+  lastDetail = null; lastListSig = null; refresh();
+}
 function bindAgentToggles(el) { el.querySelectorAll('details.agent').forEach(dt => dt.ontoggle = () => agentOpen.set(dt.dataset.id, dt.open)); }
 // Re-rendering replaces the whole detail DOM, which briefly shortens the page and makes the browser clamp the window
 // scroll to the top. Hold the height and restore the scroll position around every re-render.
@@ -341,9 +354,11 @@ function renderDetailInner(d) {
     const repoProg = Object.entries(st.by_repo||{}).filter(([,v])=>v.status==='running'&&v.progress).map(([r,v])=>`<div>${esc(r)}: <b>${esc(v.progress.msg)}</b> <span style="color:var(--mute)">${ago(v.progress.t)}</span></div>`).join('');
     return `<tr><td>${x}</td><td><span class="badge s-${st.status}">${st.status}</span></td><td>${st.attempts||0}</td><td>${esc(st.verdict||'')}${sub?'<br>'+sub:''}</td><td>${note}${repoProg}</td></tr>`; }).join('');
   const arts = d.artifacts.map(a => `<button class="${a===art?'on':''}" data-a="${esc(a)}">${esc(a)}</button>`).join('') + (d.artifacts.length ? `<button class="view" id="rawtog" title="Switch between rendered Markdown and the raw text">${artRaw ? 'Rendered' : 'Raw'}</button>` : '');
-  el.innerHTML = `${gates}
+  const canArchive = !s.archive && s.status === 'done' && !(s.meta.followups || []).some(f => f.state === 'open');
+  const archBanner = s.archive ? `<div class="panel archived"><div><b>${esc(archivedText(s.archive))}</b><div class="sub">Artifacts, events and notes are stored in archive.tar.gz (${esc(kb(s.archive.packed))} packed, ${esc(kb(s.archive.bytes))} unpacked, ${esc(s.archive.files)} items). The run cannot change until it is unarchived.</div></div></div>` : '';
+  el.innerHTML = `${archBanner}${gates}
     <div class="panel hero">
-      <div class="head"><div class="name"><b>${esc(s.key)}</b>${esc(s.title)}</div><span class="badge s-${s.status}">${esc(s.status)}</span></div>
+      <div class="head"><div class="name"><b>${esc(s.key)}</b>${esc(s.title)}</div><span><span class="badge s-${s.status}">${esc(s.status)}</span>${canArchive ? '<button class="arch" title="Pack this finished run\'s files into one archive" onclick="archiveAct(\'archive\')">Archive</button>' : ''}${s.archive ? '<button class="arch" title="Restore this run\'s files from the archive" onclick="archiveAct(\'unarchive\')">Unarchive</button>' : ''}</span></div>
       <div class="meta">${jiraMeta(s)}</div>
       <div class="meta"><span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}${fups}</div>
       ${mismatch(s) ? `<div class="mismatch">${esc(mismatch(s))}</div>` : ''}
@@ -355,7 +370,7 @@ function renderDetailInner(d) {
         <div><h2>Stages</h2><div class="panel" id="stages"><table><tr><th>Stage</th><th>Status</th><th>Tries</th><th>Verdict</th><th>Note</th></tr>${rows}</table></div></div>
       </div>
     </div>
-    <div style="margin-top:14px"><h2>Artifacts</h2><div class="panel"><div class="tabs" id="tabs">${arts||'<span class="empty">none yet</span>'}</div><div id="art" class="md"></div></div></div>
+    <div style="margin-top:14px"><h2>Artifacts</h2><div class="panel"><div class="tabs" id="tabs">${arts||`<span class="empty">${s.archive ? 'archived, unarchive to view' : 'none yet'}</span>`}</div><div id="art" class="md"></div></div></div>
     <details class="panel events" style="margin-top:14px"><summary>Events (${d.events.length})</summary>
       ${d.events.slice().reverse().map(e => `<div class="ev ${e.level}"><b>${esc(e.t.slice(11,19))}</b> ${esc(e.msg)}</div>`).join('')}</details>`;
   el.querySelectorAll('#tabs button[data-a]').forEach(b => b.onclick = () => { art = b.dataset.a; showArt(); el.querySelectorAll('#tabs button[data-a]').forEach(x => x.classList.toggle('on', x===b)); });
@@ -436,7 +451,7 @@ async function refresh() {
     renderList(runs);
     if (sel) {
       const d = await get('/api/runs/' + sel); curDetail = d;
-      const sig = JSON.stringify([d.state.updated, d.state.jira?.synced, d.prstatus?.updated, d.artifacts, d.events.length]);
+      const sig = JSON.stringify([d.state.updated, d.state.jira?.synced, d.state.archive?.at, d.prstatus?.updated, d.artifacts, d.events.length]);
       if (sig !== lastDetail && document.activeElement?.id !== 'gc') { lastDetail = sig; renderDetail(d); lastAct = null; }
       await updateActivity();
     }

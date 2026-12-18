@@ -305,6 +305,19 @@ try {
 } catch (e) { console.error('transcript watch unavailable, activity updates on poll only:', e.message); }
 setInterval(() => { for (const c of clients) c.write(': keepalive\n\n'); }, 20000).unref();
 
+// Archiving: `ergon archive --older-than N` runs shortly after start and then every 6 hours, so finished runs older
+// than ERGON_ARCHIVE_DAYS (default 30; 0 disables) are packed away. Manual archive/unarchive come from the UI below.
+// All of it goes through the CLI, which stays the single writer of run files.
+const ARCHIVE_DAYS = Number(process.env.ERGON_ARCHIVE_DAYS ?? 30);
+function ergonRun(args) {
+  return new Promise((res) => execFile(process.execPath, [ERGON_BIN, ...args], { timeout: 120000, encoding: 'utf8', env: { ...process.env, ERGON_HOME: HOME } }, (e, out, err) => res({ ok: !e, out: (out || '').trim(), err: ((err || '') + (e && !err ? e.message : '')).trim() })));
+}
+function archiveSweep() {
+  if (!(ARCHIVE_DAYS > 0)) return;
+  ergonRun(['archive', '--older-than', String(ARCHIVE_DAYS)]).then((r) => { if (r.ok && /^archived /m.test(r.out)) console.log(r.out); else if (!r.ok) console.error('archive sweep:', r.err); });
+}
+if (ARCHIVE_DAYS > 0) { setTimeout(archiveSweep, 15000).unref(); setInterval(archiveSweep, 6 * 3600 * 1000).unref(); }
+
 require('./jira-poller').start({ runsDir: RUNS, keyRe: KEY_RE, intervalSecs: Number(process.env.ERGON_JIRA_POLL_SECS) || 60 });
 
 http.createServer((req, res) => {
@@ -346,6 +359,21 @@ http.createServer((req, res) => {
         if (!KEY_RE.test(b.key) || !['approved', 'rejected'].includes(b.decision) || !/^[a-z]+$/.test(b.gate)) return send(res, 400, { error: 'bad request' });
         return send(res, resolveGate(b.key, b.gate, b.decision, b.comment) ? 200 : 409, { ok: true });
       } catch { return send(res, 400, { error: 'bad json' }); }
+    });
+    return;
+  }
+  if (req.method === 'POST' && p === '/api/archive') {
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
+    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on('end', async () => {
+      let b; try { b = JSON.parse(body); } catch { return send(res, 400, { error: 'bad json' }); }
+      if (!KEY_RE.test(b.key) || !['archive', 'unarchive'].includes(b.action)) return send(res, 400, { error: 'bad request' });
+      const r = await ergonRun([b.action, b.key]);
+      broadcast(b.key);
+      return send(res, r.ok ? 200 : 409, r.ok ? { ok: true } : { error: r.err.replace(/^ergon: /, '') });
     });
     return;
   }

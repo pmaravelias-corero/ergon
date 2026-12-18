@@ -130,6 +130,34 @@ function gitSlug(repoDir) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const ARCHIVE_FILE = 'archive.tar.gz';
+const dirBytes = (d) => fs.readdirSync(d, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? dirBytes(path.join(d, e.name)) : fs.statSync(path.join(d, e.name)).size), 0);
+// Pack and delete one run's files. Returns { done, why } and never throws for "not eligible". Caller holds the run lock.
+function archiveRun(key, reason, days, dry, sweep) {
+  const s = load(key), dir = runDir(key);
+  if (s.archive) return { done: false, why: 'already archived' };
+  if (s.status !== 'done') return { done: false, why: `status is ${s.status}, only done runs can be archived` };
+  const open = (s.meta.followups || []).filter((f) => f.state === 'open').length;
+  if (open) return { done: false, why: `${open} follow-up PR(s) still open` };
+  if (sweep) { const age = (Date.now() - new Date(s.updated).getTime()) / 86400000; if (!(age > days)) return { done: false, why: `updated ${Math.floor(age)} days ago` }; }
+  const names = fs.readdirSync(dir).filter((f) => f !== 'state.json' && f !== ARCHIVE_FILE && !f.startsWith('.') && !f.endsWith('.tmp'));
+  if (dry) return { done: true, dry: true };
+  if (!names.length) return { done: false, why: 'nothing to archive' };
+  const orig = names.reduce((n, f) => { const p = path.join(dir, f); return n + (fs.statSync(p).isDirectory() ? dirBytes(p) : fs.statSync(p).size); }, 0);
+  const tmp = path.join(dir, ARCHIVE_FILE + '.tmp');
+  const t = spawnSync('tar', ['-czf', tmp, '-C', dir, ...names], { encoding: 'utf8' });
+  if (t.status !== 0) { fs.rmSync(tmp, { force: true }); return { done: false, why: `tar failed: ${(t.stderr || '').trim().slice(0, 200)}` }; }
+  const v = spawnSync('tar', ['-tzf', tmp], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });   // verify before deleting anything
+  if (v.status !== 0 || !names.every((f) => v.stdout.split('\n').some((l) => l === f || l === f + '/' || l.startsWith(f + '/')))) { fs.rmSync(tmp, { force: true }); return { done: false, why: 'archive verification failed, nothing deleted' }; }
+  fs.renameSync(tmp, path.join(dir, ARCHIVE_FILE));
+  for (const f of names) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  const packed = fs.statSync(path.join(dir, ARCHIVE_FILE)).size;
+  s.archive = { at: now(), reason, ...(reason === 'auto' ? { days } : {}), files: names.length, bytes: orig, packed };
+  // Keep `updated` as it was: archiving is bookkeeping, not activity, and the age of the run must not restart.
+  const keep = s.updated; save(s); s.updated = keep;
+  const tmpS = statePath(key) + '.tmp'; fs.writeFileSync(tmpS, JSON.stringify(s, null, 2)); fs.renameSync(tmpS, statePath(key));
+  return { done: true, bytes: packed };
+}
 const COMMANDS = {
   init(pos, opt) {
     const [key] = pos;
@@ -448,6 +476,38 @@ const COMMANDS = {
       try { const s = JSON.parse(fs.readFileSync(statePath(k), 'utf8')); console.log(`${s.key}\t${s.status}\t${s.current}\t${s.title}`); } catch { /* skip */ }
     }
   },
+  // ergon archive KEY | ergon archive --older-than DAYS [--dry-run]: pack a finished run's files (artifacts, events, PR
+  // status, notes; everything except state.json) into archive.tar.gz and delete the originals. state.json stays, with an
+  // `archive` record, so the dashboard still lists the run and says why it is archived. `ergon unarchive KEY` reverses it.
+  // Only `done` runs with no open follow-up PR qualify. The sweep (`--older-than`) is what the dashboard runs daily.
+  archive(pos, opt) {
+    const days = opt['older-than'] !== undefined ? Number(opt['older-than']) : null;
+    if (days !== null && !(days > 0)) die('--older-than needs a number of days greater than 0');
+    if (!pos[0] && days === null) die('usage: ergon archive KEY   or   ergon archive --older-than DAYS [--dry-run]');
+    const keys = pos[0] ? [pos[0]] : fs.readdirSync(RUNS).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k));
+    let n = 0;
+    for (const key of keys) {
+      if (!fs.existsSync(statePath(key))) continue;
+      const r = withLock(runDir(key), () => archiveRun(key, days === null ? 'manual' : 'auto', days, !!opt['dry-run'], days !== null));
+      if (r.done) { n++; console.log(`${r.dry ? 'would archive' : 'archived'} ${key}${r.bytes != null ? ` (${r.bytes} bytes packed)` : ''}`); }
+      else if (pos[0]) die(`not archived: ${r.why}`);
+    }
+    if (days !== null) console.log(`${n} run(s) ${opt['dry-run'] ? 'would be ' : ''}archived`);
+  },
+  unarchive(pos) {
+    const key = pos[0]; if (!key) die('usage: ergon unarchive KEY');
+    withLock(runDir(key), () => {
+      const s = load(key); if (!s.archive) die(`${key} is not archived`);
+      const dir = runDir(key), tgz = path.join(dir, ARCHIVE_FILE);
+      if (!fs.existsSync(tgz)) die(`${ARCHIVE_FILE} is missing for ${key}; nothing to restore`);
+      const r = spawnSync('tar', ['-xzf', tgz, '-C', dir], { encoding: 'utf8' });
+      if (r.status !== 0) die(`could not unpack ${ARCHIVE_FILE}: ${(r.stderr || '').trim().slice(0, 200)}`);
+      fs.rmSync(tgz, { force: true });
+      const was = s.archive; delete s.archive; save(s);
+      event(key, `unarchived (was archived ${was.reason === 'auto' ? `automatically after ${was.days} days` : 'manually'} on ${was.at.slice(0, 10)})`);
+      console.log(`restored ${key}`);
+    });
+  },
   // ergon open KEY [--repo R] [--editor CMD] [--print]: open a run's worktrees in VS Code (several repos become one
   // multi-root window). With no KEY: start the dashboard if it is not running (detached) and open it in the browser.
   open(pos, opt) {
@@ -502,7 +562,11 @@ Used by the /ergon skill and its agents; you rarely need them:
   if (all) console.log(`\nAll commands:\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
   process.exit(cmd && !['help', '--help', '--all'].includes(cmd) ? 1 : 0);
 }
-const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push', 'open']);
+const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push', 'open', 'archive', 'unarchive']);
+// An archived run's files are packed away: refuse to change it until it is unarchived.
+if (/^[A-Z][A-Z0-9]+-\d+$/.test(pos[0] || '') && !['show', 'path', 'list', 'open', 'dashboard', 'lock', 'archive', 'unarchive'].includes(cmd)) {
+  try { if (JSON.parse(fs.readFileSync(statePath(pos[0]), 'utf8')).archive) die(`${pos[0]} is archived; run: ergon unarchive ${pos[0]}`, 3); } catch (e) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
+}
 const gateWait = cmd === 'gate' && pos[2] === 'wait';
 if (UNLOCKED.has(cmd) || gateWait || !/^[A-Z][A-Z0-9]+-\d+$/.test(pos[0] || '') || !fs.existsSync(runDir(pos[0]))) COMMANDS[cmd](pos, opt);
 else withLock(runDir(pos[0]), () => COMMANDS[cmd](pos, opt));

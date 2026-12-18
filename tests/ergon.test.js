@@ -76,3 +76,28 @@ test('push refuses the default branch, an untested HEAD and a dirty tree, and pu
   w('git checkout -q main'); fails(ergon('push', 'CORE-9003', 'demo', '--allow-untested', 'x'), /default branch/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('archive packs a finished run, keeps state.json, blocks edits, and unarchive restores it', () => {
+  const key = 'CORE-9100', dir = path.join(HOME, 'runs', key);
+  ok(ergon('init', key)); art(key, '00-ticket.md', '## Ticket\nhello\n'); fs.writeFileSync(path.join(dir, 'events.jsonl'), '{"t":"2026-01-01T00:00:00Z","level":"info","msg":"x"}\n');
+  const setState = (f) => { const p = path.join(dir, 'state.json'), s = JSON.parse(fs.readFileSync(p, 'utf8')); f(s); fs.writeFileSync(p, JSON.stringify(s)); };
+  fails(ergon('archive', key), /only done runs/);                                   // still running
+  const old = new Date(Date.now() - 40 * 86400000).toISOString();
+  setState((s) => { s.status = 'done'; s.updated = old; s.meta.followups = [{ repo: 'r', number: 1, state: 'open' }]; });
+  fails(ergon('archive', key), /follow-up/);                                          // open follow-up blocks it
+  setState((s) => { s.meta.followups = []; });
+  assert.match(ergon('archive', '--older-than', '60', '--dry-run').stdout, /0 run\(s\)/);   // too young for 60 days
+  assert.match(ergon('archive', '--older-than', '30', '--dry-run').stdout, /would archive CORE-9100/);
+  assert.ok(fs.existsSync(path.join(dir, 'artifacts')), 'dry run deletes nothing');
+  ok(ergon('archive', '--older-than', '30'));
+  const s = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  assert.strictEqual(s.archive.reason, 'auto'); assert.strictEqual(s.archive.days, 30); assert.strictEqual(s.updated, old, 'age must not restart');
+  assert.ok(fs.existsSync(path.join(dir, 'archive.tar.gz'))); assert.ok(!fs.existsSync(path.join(dir, 'artifacts'))); assert.ok(!fs.existsSync(path.join(dir, 'events.jsonl')));
+  fails(ergon('block', key, 'analyze', '--note', 'x'), /archived/);                  // edits refused
+  ok(ergon('show', key));                                                              // reads allowed
+  ok(ergon('unarchive', key));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'artifacts', '00-ticket.md'), 'utf8'), '## Ticket\nhello\n');
+  assert.ok(!fs.existsSync(path.join(dir, 'archive.tar.gz'))); assert.ok(!JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).archive);
+  ok(ergon('archive', key));                                                           // manual archive, any age
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).archive.reason, 'manual');
+});
