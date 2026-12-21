@@ -17,3 +17,5 @@ Worked out on CORE-882. This is the smallest honest way to exercise a ZTAC UI pa
 ## Pitfalls
 - The shell's "Unhandled application error" boundary is absent in this harness; evidence for "no crash" is zero uncaught exceptions and the root staying mounted.
 - `showError` is replaced by a toast recorder; the Grafana iframe is a stubbed 200 page.
+- The harness files and `cdp-driver.mjs` hard-code `/tmp/ztac-scratch` paths and port 5199; copy them there or edit the paths. The harness dir also needs a `node_modules` symlink to the main checkout's `images/corelet-ztac-ui/node_modules`.
+- To prove a fix-reverted failure, copy the parent commit's page files over a `git archive` of HEAD but keep HEAD's shared files (`api/grafana.ts`, `types/grafana.ts`) when the new tests import from them.
