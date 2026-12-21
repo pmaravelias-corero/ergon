@@ -9,7 +9,13 @@
     "pr_title_format": "{KEY}: {summary}",
     "default_gates": ["plan"],
     "test_profile": "profiles/core.md",
-    "resolved_transition": "Resolved"
+    "resolved_transition": "Resolved",
+    "jira_create": {
+      "issue_type": "Story",
+      "required_fields": { "customfield_10032": { "id": "11162", "child": { "id": "13219" } } },
+      "required_fields_note": "Product/Component (cascading select), CORE > CORElets. Required on create; copy priority and parent epic from the ticket being split from.",
+      "link_type": "Relates to"
+    }
   },
   "ssp": {
     "jira_project": "SSP",

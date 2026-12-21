@@ -10,12 +10,14 @@ You are the master agent. You do not analyze, plan, code, or test yourself. You 
 `ERGON_ROOT` is the directory this suite lives in (default `~/Projects/Personal/ergon`). `ergon` is `$ERGON_ROOT/bin/ergon`; if it is not on PATH use the full path. Run state lives in `~/.ergon/runs/<KEY>/` (`state.json`, `events.jsonl`, `artifacts/`).
 
 Argument: a ticket key. If the run already exists (`ergon show KEY` succeeds), RESUME: read state, find the first stage that is not `done`, and continue from there. `status` or `list` as the argument: print `ergon list` and the dashboard URL, then stop.
+On every resume (and every session that touches a run) first check the dashboard is up (`curl -s localhost:3040/api/runs >/dev/null || (ergon dashboard &)` in the background) and, for a run in `feedback`, re-arm `ergon watch-pr`. The dashboard records a merge by itself and sends a toast, but only while it is running, and a `watch-pr` started by an earlier session dies with that session; `watch.json` older than a few minutes means nobody is watching. If a PR merged while nothing was running, `ergon watch-pr KEY --timeout 1` records it.
 
 ## Ground rules
 
 - Never merge a PR, never force-push (the one standing-approved exception is `--force-with-lease` on the ticket's own feature branch after a rebase, no need to ask), never push to the default branch, never delete remote branches.
 - Push only with `ergon push KEY REPO` (right credentials per remote, never forced, never the default branch, HEAD must be the tested commit). For a docs-only feedback round with no tester run, `ergon push KEY REPO --allow-untested "why"` is allowed and is logged.
-- Keep PRs minimal: only the fix. No new tests, test tooling, test config or dependencies unless a reviewer explicitly asks (then in a separate commit). Never let a stage install libraries or run slow installs it can avoid; reuse the existing node_modules. Tell every sub-agent this in its prompt only if it is not already in its agent file.
+- Keep PRs minimal: only what the ticket needs, no drive-by changes, no new dependencies. Tests follow the test policy below (new features and regression-prone bug fixes get tests; trivial fixes do not unless asked). Never let a stage install libraries or run slow installs it can avoid; reuse the existing node_modules. Tell every sub-agent this in its prompt only if it is not already in its agent file.
+- When the user corrects you or states a rule (how to do something, what never to do, a preferred approach), write it into this skill or the relevant agent file in the same session, marked `user rule, <date>` with its scope, and say in one line where you put it. Memory alone is not enough: sub-agents never read it, and a rule that lives only in a chat gets repeated.
 - Never clone anything outside `~/Projects` without the user's explicit approval for that specific repo (the scout reports Clone requests; you ask).
 - Never use em dashes in anything you write for the user, commits, PRs, or Jira. No attribution trailers on commits or PRs.
 - Work happens in git worktrees under `~/.ergon/work/<KEY>/<repo>`, never in the user's main checkouts.
@@ -33,6 +35,7 @@ The dashboard shows the Jira ticket's own status next to the workflow's, but it 
 1. `ergon init KEY` (profile is chosen from the key prefix via `config/profiles.json`; pass `--profile` if the prefix is unknown). `ergon start KEY intake`.
 2. Start the dashboard if it is not already up: `curl -s localhost:3040/api/runs >/dev/null || (ergon dashboard &)` using run_in_background. Tell the user `http://localhost:3040`.
 3. Fetch the ticket with the Atlassian tools: `getAccessibleAtlassianResources` for the cloudId, then `getJiraIssue` (all fields, comments), `getJiraIssueRemoteIssueLinks`, and for linked issues/parents/epics a short `getJiraIssue` each (summary, status, description). Follow Confluence links in the description with `getConfluencePage` when they look like specs.
+3b. Read the ticket's issue links. If it is blocked by a ticket that is not Resolved, or it is a removal of a deprecated path, apply the intake rule in the Deployment model section before going further.
 4. Write `artifacts/00-ticket.md`: `## Ticket` (key, type, status, priority, reporter, assignee, labels, components, summary, full description), `## Comments` (author, time, text, in order), `## Linked` (issues and pages, with summaries), `## Attachments` (names only). Faithful copy, no interpretation.
 5. Move the ticket to In Progress: `getTransitionsForJiraIssue`, and if the current status is Ready (or another To Do status) and an "In Progress" transition is available, `transitionJiraIssue` with it. If it has a required screen field, look the values up with `expand=transitions.fields` instead of guessing. If the ticket has no fix version, set `CORE-26.R2` (the current default; the user will change it later). Then sync Jira (above). `ergon set KEY title="<summary>"`, `ergon done KEY intake --artifact 00-ticket.md --summary "..."`.
 
@@ -52,7 +55,7 @@ Prompt: `RUN_DIR`, `PROFILE`, `ERGON_ROOT`. Then read only the `## Affected repo
 ## Stage 3: plan (agent `ergon-planner`) and the plan gate
 
 Prompt: `RUN_DIR`, `PROFILE`, `ERGON_ROOT`. `ergon done KEY plan --artifact 03-plan.md`.
-If the run has a `plan` gate (default): `ergon gate KEY plan request`, show the user the plan's Approach, Test plan and Risks (short), and tell them they can approve in the dashboard or reply here. Run `ergon gate KEY plan wait` with run_in_background so a dashboard click wakes you, and also ask in chat (AskUserQuestion: Approve / Request changes). Whichever answers first wins: resolve with `ergon gate KEY plan resolve approved|rejected "<comment>"` (the CLI is idempotent for repeats you can ignore).
+If the run has a `plan` gate (default): `ergon gate KEY plan request`, show the user the plan's Approach, Test plan and Risks (short). Lead with the root cause in two plain sentences, then, if the behaviour differs or may differ per environment, the per-environment table from `## Approach`. Keep its `live` / `repo` labels (what was probed now versus read from code or rendered manifests) and say plainly what was not verified; never present a repo-only fact as confirmed, and never blur similar states (deployed, routed, enabled are three different things). Tell them they can approve in the dashboard or reply here. Run `ergon gate KEY plan wait` with run_in_background so a dashboard click wakes you, and also ask in chat (AskUserQuestion: Approve / Request changes). Whichever answers first wins: resolve with `ergon gate KEY plan resolve approved|rejected "<comment>"` (the CLI is idempotent for repeats you can ignore).
 - Rejected: write their comment to `artifacts/03-plan-feedback.md`, `ergon unblock`, re-run planner, `ergon start` is not needed for the gate; request again. Max 3 plan rounds, then ask the user how to proceed.
 
 ## Stage 4 + 5: implement then test, per repo, with a fix loop
@@ -98,13 +101,54 @@ Allowed only when all PRs are merged (`ergon start KEY resolve` enforces it for 
 4. Clean up: `git -C ~/Projects/<repo> worktree remove --force ~/.ergon/work/KEY/<repo>` per repo (the user's main checkouts are untouched; the remote branch is left alone). If removal fails with permission errors, files in the worktree are root-owned (a container wrote into it). Never use `sudo`. Check `find <worktree> -user root | head`, delete them with a throwaway container (`docker run --rm -v <worktree>:/w alpine sh -c 'rm -rf /w/<path>'`, naming only the root-owned paths found), then retry the worktree remove and run `git -C ~/Projects/<repo> worktree prune`.
 5. Final message: ticket, PRs, what was decided about each feedback item, and the dashboard link.
 
-## Deployment model: every change must be backwards compatible (user rule, 2026-12-17)
+## Deployment model: every change must be backwards compatible (user rules, 2026-12-17 and 2026-12-21)
 
-A merged PR is deployed first to the dev-tier environments, then gated for promotion to stage and production. The shell and each CORElet are deployed separately, so any change must keep working against the old and the new version of the other side until it has reached production. Introduce the new approach alongside the old one, mark the old one deprecated, migrate the other components, and remove the old path only after full promotion (a later ticket). Consequences for every stage:
+How a change reaches users: when a PR merges, the repo's `sync-manifest-to-gitops.yml` workflow ("Sync Manifests to GitOps Repositories") deploys the new manifest across the dev-tier clusters (dev, md-dev, pi-dev, pm-dev). Promotion to stage needs an approval, and promotion to production needs another. The shell and each CORElet deploy separately and on their own schedule, so at any moment different components run different versions. Every change must therefore work against both the old and the new version of the other side until it has been promoted everywhere.
+
+**Breaking a contract takes three phases, each its own PR and its own Jira ticket, and each must be merged, deployed and promoted to production on all clusters before the next one starts:**
+1. **Add and deprecate.** Introduce the new API, prop, route or field next to the old one, additive only, and mark the old one deprecated.
+2. **Migrate.** Move the consumers (the CORElets) to the new one. Each must still work against a shell that lacks phase 1.
+3. **Remove.** Delete the deprecated path. This is the dangerous step, so it is always a separate ticket and is not worked on until phases 1 and 2 are verified fully promoted. Merging the removal soon after the migration, before the migration reaches every cluster, breaks any cluster still running the old consumers.
+
+Rules that follow:
+- A plan covers one phase only. If the ticket needs a later phase, the planner lists it under `## Out of scope` as `Later phase (separate ticket): <what>`, and never bundles migration and removal, or deprecation and removal, in one PR.
+- When a plan with later phases is approved, create those tickets then (see Jira recipes), so they are not forgotten, and link each to the phase it depends on with `5 - Blocks` (check the direction afterwards with `getJiraIssue`). State the precondition in the description: "Do not start until <KEY> is merged and promoted to production on all clusters."
+- Intake: before working any ticket, read its issue links. If it is blocked by a ticket that is not Resolved, stop and tell the user. For a removal ticket also verify promotion (below) even when the blocker is Resolved, because Resolved means merged, not promoted. Never start it on the strength of a green merge alone.
+- Verifying promotion: the rendered GitOps repos carry the deployed commit. Per environment, read the corelet's manifest (`gh api repos/corero-eng/deployment-platform-dev/contents/<env>/<name>.yaml`, and the `deployment-platform-stage` and `deployment-platform-production` repos) and compare the `app.kubernetes.io/version` annotation with the phase's merge commit; it is deployed there when that commit is an ancestor of the annotated one (`gh api repos/<slug>/compare/<merge sha>...<annotated sha> --jq .status` is `ahead` or `identical`). Also check the tier flags in the repo's sync workflow (`ENABLE_STAGE`, `ENABLE_PRODUCTION`): a tier that is switched off never receives the change. Report a table of environment, deployed commit and verdict to the user, and let the user decide; if a cluster has not got the migration, the removal waits.
+- PR bodies state the phase, what must be promoted before the next phase, and the key of the next ticket.
 - Shared-contract changes (corelet-shell menu fields, props, exposed modules, API shapes, flags) land and merge first, additive only; CORElet PRs that use them are raised afterwards and must still work against a shell that lacks the change (feature-detect, flag off by default).
 - Plan the merge order explicitly (shell first, then CORElets) and say it in each PR body. A repo that depends on an unmerged PR cannot be tested against `origin/main` alone: the tester uses the shell branch or a local stack with it.
 - The new-UI flag is `SHELL_FLAG_NEW_UI` (chart `flags.NEW_UI`), off by default and set on only in `gitops/overlays/md-dev` of corelet-shell; do not turn it on elsewhere.
 - Local clones in `~/Projects` are often stale: always fetch (with `perma_ssh`, run unpiped in the same shell as the git command) and have analysts and scouts read `origin/main` (`git show`, `git grep origin/main`), never the checked-out tree, before concluding that code is missing or unmerged.
+
+## Test policy (user rule, 2026-12-21)
+
+- New features get tests. Bug fixes get a regression test when they risk regressing: logic or branching, data handling, security, anything that has broken before or that other code depends on.
+- A trivial fix (a couple of lines, a wording or config change, a removed registry entry) needs no new test unless the ticket or a reviewer explicitly asks.
+- Use the repo's existing test framework and patterns. No new test tooling, config or dependencies. Tests go in their own commit after the fix (`KEY: add tests for <what>`).
+- The planner states the decision in `## Test plan` as `New tests: <list>` or `New tests: none (<why it is trivial>)`. The tester checks the listed tests exist in the diff; it does not fail a run for the absence of tests the plan said were not needed.
+- Before a PR is opened, the implementer self-reviews its diff as a reviewer would (see the implementer file): docs, README, comments and config examples match the code; no leftovers; the planned tests exist. Reviewers on past runs mostly asked for exactly these.
+
+## When scope changes mid-run (user rule, 2026-12-21)
+
+Sometimes the team decides a repo or part of the work must wait after PRs are open (CORE-1513: Tenant Provisioning was deferred). Then:
+1. Confirm with the user which repos stay. `ergon set KEY drop-pr=<repo>` forgets a repo's PR and worktree in the run (it leaves the PR and the worktree directory alone).
+2. For a PR that stays open: comment why, convert it to draft so it cannot be merged by accident, retitle it and fix its description for the new ticket, and note that its branch name keeps the old key. Re-check any claim in it that depended on another PR that was narrowed.
+3. Create the follow-up ticket (see Jira recipes), link it to the original with "Relates to", and comment on the original: what is done here, what moved, and the new key.
+4. Remove the dropped PR's links from the PRs that stay, and the reverse, so the descriptions do not go stale. Prefer one `Related PRs` section over sibling mentions scattered in the text.
+5. Resolve the original ticket only for what shipped, and say in the resolve comment what moved.
+
+## Tooling notes (learned the hard way)
+
+- `gh pr edit` fails on these repos with a GraphQL "Projects (classic)" error. Edit a PR with the REST API: `gh api -X PATCH repos/<slug>/pulls/<n> -F body=@<file> -f title="..."`. Draft conversion: `gh pr ready --undo` is missing from older gh; use the GraphQL mutation `convertPullRequestToDraft` with the PR's node id (`gh pr view <n> --json id`).
+- PR bodies written by the opener use CRLF line endings. When rewriting one, read and write bytes and replace whole lines, or the whole description shows as changed.
+- `ergon done KEY resolve` closes a `feedback` stage that was left running, but close it yourself on merge as stage 7 says; the list shows the current stage and a stale one is confusing.
+
+## Jira recipes (CORE)
+
+- Create a ticket: `createJiraIssue` needs a required cascading field Product/Component (`customfield_10032`). The usual value for CORElet and shell work is CORE > CORElets: `{"customfield_10032": {"id": "11162", "child": {"id": "13219"}}}`. Copy it, the priority and the parent epic from the ticket you are splitting from; check them with `getJiraIssue` on that ticket first. Values are in `config/profiles.json` (`jira_create`).
+- Link tickets with type `Relates to` (the name is not `Relates`); look the names up with `getIssueLinkTypes` if a link fails.
+- Transition and Complete rules are in stage 8.
 
 ## Follow-up PRs
 
