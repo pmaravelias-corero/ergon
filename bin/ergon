@@ -548,6 +548,27 @@ const COMMANDS = {
       try { spawn(cmd, [url], { detached: true, stdio: 'ignore' }).unref(); } catch { console.log(`open ${url} in your browser`); }
     })();
   },
+  // ergon rules [list|show ID|new ID|sync [--check]|check]
+  // The rule registry lives in rules/*.md (one file per rule). `sync` writes the rules into the skill and agent files.
+  rules(pos, opt) {
+    const lib = require('../lib/rules'); const sub = pos[0] || 'list';
+    const reg = () => { const r = lib.loadRegistry(ROOT); if (r.errors.length) die(`rule files are invalid:\n  ${r.errors.map((e) => `${e.file}: ${e.msg}`).join('\n  ')}`); return r.rules; };
+    if (sub === 'list') {
+      for (const r of reg()) console.log(`${r.id}\t${r.scope.join(',')}\t${r.topics.join(',')}\t${r.user ? 'user ' + r.user.date : 'suite'}\t${r.title}`);
+    } else if (sub === 'show') {
+      const r = reg().find((x) => x.id === pos[1]); if (!r) die(`no rule "${pos[1]}" (ergon rules list)`);
+      console.log(`${r.title}\n${r.summary}\n\nscope: ${r.scope.join(', ')}   topics: ${r.topics.join(', ')}   origin: ${r.origin}${r.enforced_by ? '   enforced by the CLI' : ''}   file: ${r.file}\n\n${r.description}`);
+    } else if (sub === 'new') {
+      if (!pos[1]) die('usage: ergon rules new ID [--title T] [--scope a,b] [--topics x,y] [--suite]');
+      try { const f = lib.scaffold(ROOT, pos[1], { title: opt.title === true ? '' : opt.title, scope: opt.scope === true ? undefined : opt.scope, topics: opt.topics === true ? undefined : opt.topics, user: !opt.suite }); console.log(`created ${path.relative(ROOT, f)}: fill it in, then run: ergon rules sync`); } catch (e) { die(e.message); }
+    } else if (sub === 'sync' || sub === 'check') {
+      const check = sub === 'check' || !!opt.check, r = lib.syncRules(ROOT, { check });
+      if (r.errors.length) die(`rule files are invalid:\n  ${r.errors.map((e) => `${e.file}: ${e.msg}`).join('\n  ')}`);
+      if (r.missing.length) die(`no rules block (<!-- rules:begin NAME --> ... <!-- rules:end -->) in: ${r.missing.join(', ')}`);
+      if (check && r.changed.length) die(`out of date, run: ergon rules sync (${r.changed.join(', ')})`, 3);
+      console.log(r.changed.length ? `${check ? 'out of date' : 'updated'}: ${r.changed.join(', ')}` : 'rules are in sync');
+    } else die('usage: ergon rules list | show ID | new ID | sync [--check] | check');
+  },
   dashboard(pos, opt) {
     const child = spawn(process.execPath, [path.join(ROOT, 'dashboard', 'server.js')], { stdio: 'inherit', env: { ...process.env, ERGON_HOME: HOME, PORT: opt.port || process.env.PORT || '3040' } });
     child.on('exit', (c) => process.exit(c || 0));

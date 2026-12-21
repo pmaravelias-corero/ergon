@@ -54,6 +54,18 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
   `JIRA_EMAIL`, `JIRA_API_TOKEN` in the environment of `ergon dashboard`. It tracks status changes, new comments, and
   summary/description edits since the first sync (baseline = first poll), and the dashboard and orchestrator flag stale requirements.
 
+## Rules (`rules/`)
+
+Every standing rule is one file in `rules/` with a title, a one-line summary, the full description, a scope (the orchestrator, one or more agents, `all`, or `cli` for gates the CLI enforces), topics and an origin (`suite`, or `user <date>` for your own decisions). `ergon rules sync` writes the rules into `skills/ergon/SKILL.md` and `agents/*.md` between `<!-- rules:begin NAME -->` markers, so the agents still read plain files and the text lives in one place.
+
+```
+ergon rules list | show ID      browse
+ergon rules new ID              scaffold a rule file (then fill it in)
+ergon rules sync                regenerate the blocks;  ergon rules check  fails if they are out of date
+```
+
+The dashboard's Rules tab shows title and summary compactly with the full text on expand, checks that each CLI gate still exists in `bin/ergon` and that rules only name commands, agents and files that exist, and lists the prose that is not in the registry yet. Edit the files, never the generated blocks.
+
 ## Profiles (`config/profiles.json`, `skills/ergon/profiles/`)
 
 - `core`: GitHub (`corero-eng`), tested per CORElet (npm, Maven, Go, Helm, optional docker-compose integration).
