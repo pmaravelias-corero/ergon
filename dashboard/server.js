@@ -79,6 +79,12 @@ async function pollPrs() {
         try { fs.writeFileSync(f + '.tmp', JSON.stringify({ updated: new Date().toISOString(), prs })); fs.renameSync(f + '.tmp', f); } catch { /* run dir gone */ }
       }
       if ((s.meta?.followups || []).some((f) => f.state === 'open')) await sh(process.execPath, [ERGON_BIN, 'followups', s.key, '--refresh']);
+      // A merge must not depend on a Claude session being alive to notice it: when every main PR is merged on GitHub,
+      // let the CLI (the single state writer) record it. One `watch-pr` pass sets meta.merged, which unblocks `resolve`.
+      const main = Object.values(s.meta?.prs || {});
+      if (main.length && !s.meta.merged && main.every((p) => p.state === 'merged' || prs[`${p.slug}#${p.number}`]?.state === 'MERGED')) {
+        await sh(process.execPath, [ERGON_BIN, 'watch-pr', s.key, '--timeout', '1', '--interval', '1']);
+      }
     }
   } finally { polling = false; }
 }
@@ -101,6 +107,7 @@ function attention(s, ps) {
   const out = new Map();
   for (const [n, g] of Object.entries(s.gates || {})) if (g.status === 'requested') out.set(`gate:${n}`, `Approval needed: ${n} gate`);
   for (const [n, st] of Object.entries(s.stages || {})) if (st.status === 'blocked' || st.status === 'failed') out.set(`stage:${n}:${st.status}`, `${n} ${st.status}${st.note ? ': ' + st.note : ''}`);
+  if (s.meta?.merged && s.stages?.resolve?.status !== 'done') out.set('resolve:ready', `All PRs merged: ready to resolve (/ergon ${s.key})`);
   const prs = [...Object.entries(s.meta?.prs || {}).map(([r, p]) => [r, p]), ...(s.meta?.followups || []).map((f) => [`${f.repo} follow-up`, f])];
   for (const [label, p] of prs) {
     const id = `${p.slug || label}#${p.number}`, x = ps?.prs?.[id];

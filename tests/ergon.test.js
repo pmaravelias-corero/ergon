@@ -101,3 +101,21 @@ test('archive packs a finished run, keeps state.json, blocks edits, and unarchiv
   ok(ergon('archive', key));                                                           // manual archive, any age
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).archive.reason, 'manual');
 });
+
+test('set drop-pr forgets a repo (PR, worktree, repos entry) and refuses an unknown one', () => {
+  ok(ergon('init', 'CORE-9101')); ok(ergon('set', 'CORE-9101', 'repos=a,b'));
+  ok(ergon('pr', 'CORE-9101', 'a', 'https://github.com/o/a/pull/1', '1')); ok(ergon('pr', 'CORE-9101', 'b', 'https://github.com/o/b/pull/2', '2'));
+  ok(ergon('set', 'CORE-9101', 'worktree.a=/x/a', 'worktree.b=/x/b'));
+  ok(ergon('set', 'CORE-9101', 'drop-pr=b'));
+  const m = JSON.parse(ergon('show', 'CORE-9101').stdout).meta;
+  assert.deepStrictEqual(m.repos, ['a']); assert.deepStrictEqual(Object.keys(m.prs), ['a']); assert.deepStrictEqual(Object.keys(m.worktrees), ['a']);
+  fails(ergon('set', 'CORE-9101', 'drop-pr=nope'), /not recorded/);
+});
+
+test('resolve closes a feedback stage that was left running', () => {
+  ok(ergon('start', 'CORE-9101', 'feedback'));
+  art('CORE-9101', '08-resolve.md', '## Jira\ntransitioned\n## Follow-ups\nnone\n');
+  ok(ergon('done', 'CORE-9101', 'resolve', '--artifact', '08-resolve.md'));
+  const s = JSON.parse(ergon('show', 'CORE-9101').stdout);
+  assert.strictEqual(s.stages.feedback.status, 'done'); assert.strictEqual(s.stages.resolve.status, 'done');
+});

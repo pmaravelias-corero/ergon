@@ -241,6 +241,7 @@ function card(r, d) {
   STAGES.filter(x => ['blocked', 'failed'].includes(s.stages[x].status)).forEach(x => attn.push(`${esc(x)} ${esc(s.stages[x].status)}${s.stages[x].note ? ': ' + esc(clip(s.stages[x].note, 90)) : ''}`));
   const prs = Object.entries(s.meta.prs || {});
   if (d && prs.some(([, p]) => p.state === 'open') && ACTIVE.has(s.status)) attn.push(d.watch?.active ? '' : `Not watching PRs. Resume with /ergon ${esc(s.key)}`);
+  if (s.meta.merged && s.stages.resolve.status !== 'done') attn.push(`All PRs merged. Resume with /ergon ${esc(s.key)} to resolve`);
   const m = mismatch(s); if (m) attn.push(esc(m));
   const fl = (s.meta.followups || []).map(f => `<span>Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state === 'merged' ? 'done' : f.state === 'closed' ? 'failed' : 'running'}">${esc(f.state)}</span> ${prInfo(d, f)}</span>`).join('');
   const pl = prs.map(([n, p]) => `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(n)} #${esc(p.number)}</a> <span class="badge s-${p.state === 'merged' ? 'done' : p.state === 'closed' ? 'failed' : 'running'}">${esc(p.state)}</span> ${prInfo(d, p)}</span>`).join('');

@@ -234,6 +234,11 @@ const COMMANDS = {
         if (ps && ps.required) die(`the plan marks the local stack REQUIRED for ${opt.repo || 'this repo'}; a PASS cannot skip it (${m[1]}). Run the stack, or report BLOCKED with the reason`);
       }
     }
+    if (name === 'resolve' && s.stages.feedback && s.stages.feedback.status === 'running') {
+      // The feedback loop ends when the PRs merge; do not leave it `running` once the run resolves.
+      Object.assign(s.stages.feedback, { status: 'done', finished: now(), summary: s.stages.feedback.summary || 'closed at resolve' }); delete s.stages.feedback.progress;
+      event(key, 'feedback closed at resolve');
+    }
     const st = stageOf(s, name, opt.repo);
     st.status = 'done'; st.finished = now(); delete st.progress; st.artifact = opt.artifact; st.summary = opt.summary || '';
     if (opt.verdict) st.verdict = opt.verdict;
@@ -262,7 +267,7 @@ const COMMANDS = {
     rollup(s, name); overall(s); save(s);
     event(key, `${name} unblocked`);
   },
-  // ergon set KEY title=... repos=a,b branch=... base=...
+  // ergon set KEY title=... repos=a,b branch=... base=... drop-pr=REPO
   set(pos) {
     const [key, ...kv] = pos; const s = load(key);
     for (const pair of kv) {
@@ -271,6 +276,11 @@ const COMMANDS = {
       if (k === 'title') s.title = v;
       else if (k === 'repos') s.meta.repos = v ? v.split(',') : [];
       else if (k.startsWith('worktree.')) s.meta.worktrees[k.slice(9)] = v;
+      else if (k === 'drop-pr') { // forget a repo's PR and worktree record (scope cut); leaves the worktree dir and the PR itself alone
+        if (!s.meta.prs[v] && !s.meta.worktrees[v] && !(s.meta.repos || []).includes(v)) die(`${v} is not recorded on ${key}`);
+        delete s.meta.prs[v]; delete s.meta.worktrees[v]; s.meta.repos = (s.meta.repos || []).filter((r) => r !== v);
+        event(key, `dropped ${v} from the run (PR and worktree no longer tracked)`);
+      }
       else s.meta[k] = v;
     }
     save(s);
