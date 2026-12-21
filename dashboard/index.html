@@ -109,21 +109,37 @@
   .prinfo { font-size:12px; } .prinfo .s-done,.prinfo .s-failed,.prinfo .s-blocked,.prinfo .s-pending { }
   .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
   .bar .hist { margin-left:0; }
-  /* rules page */
-  .rl-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0 14px; }
-  .rl-bar input[type=text] { width:260px; } .rl-bar select { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); }
-  .rl-bar button.on { border-color:var(--running); color:var(--running); }
-  .rl-sum { display:flex; gap:10px; flex-wrap:wrap; } .rl-sum .chip { border:1px solid var(--line); background:var(--card); border-radius:10px; padding:6px 12px; font-size:12px; color:var(--mute); } .rl-sum b { color:var(--ink); font-size:16px; margin-right:4px; }
-  .rl-sum .chip.bad { border-color:var(--failed); color:var(--failed); } .rl-sum .chip.bad b { color:var(--failed); }
-  .rl-prob { border:1px solid var(--failed); border-radius:10px; padding:8px 12px; margin:10px 0; background:var(--card); font-size:13px; } .rl-prob li { margin:3px 0; }
-  .rl-cov { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 4px; } .rl-cov span { font-size:12px; border:1px solid var(--line); border-radius:99px; padding:2px 10px; background:var(--card); cursor:pointer; } .rl-cov span.zero { border-color:var(--blocked); color:var(--blocked); } .rl-cov span.on { border-color:var(--running); color:var(--running); }
-  .rl-note { font-size:12px; color:var(--mute); margin:2px 0 8px; }
-  .rl-src { margin:16px 0 6px; font-weight:600; font-size:13px; } .rl-src small { color:var(--mute); font-weight:400; margin-left:8px; }
-  .rl-item { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; margin:6px 0; }
-  .rl-item.bad { border-color:var(--failed); }
-  .rl-item .rl-t { font-size:13px; } .rl-item code { background:var(--bg); padding:0 4px; border-radius:4px; font-size:12px; }
-  .rl-item .rl-m { display:flex; gap:8px; flex-wrap:wrap; margin-top:5px; font-size:11px; color:var(--mute); align-items:center; }
-  .rl-item .rl-m .badge { font-size:10px; } .rl-issue { color:var(--failed); font-size:12px; margin-top:4px; }
+  /* rules page: filter sidebar on the left, collapsible groups on the right */
+  .rl { display:grid; grid-template-columns:230px minmax(0,1fr); gap:22px; align-items:start; }
+  @media (max-width:900px) { .rl { grid-template-columns:1fr; } .rl-side { position:static !important; max-height:none !important; } }
+  .rl-side { position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; display:flex; flex-direction:column; gap:16px; padding-right:4px; }
+  .rl-side h4 { margin:0 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); font-weight:600; }
+  .rl-side input[type=text] { width:100%; }
+  .rl-list { display:flex; flex-direction:column; gap:2px; }
+  .rl-opt { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 10px; border-radius:8px; border:1px solid transparent; background:none; font-size:13px; text-align:left; cursor:pointer; color:var(--ink); }
+  .rl-opt:hover { background:var(--card); } .rl-opt.on { background:var(--card); border-color:var(--running); color:var(--running); }
+  .rl-opt em { font-style:normal; font-size:11px; color:var(--mute); min-width:22px; text-align:right; } .rl-opt.zero em { color:var(--blocked); font-weight:600; }
+  .rl-seg { display:flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; } .rl-seg button { flex:1; border:0; border-radius:0; padding:5px 0; font-size:12px; background:var(--card); } .rl-seg button.on { background:var(--running); color:#fff; }
+  .rl-tiles { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
+  @media (max-width:700px) { .rl-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  .rl-tile { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 14px; } .rl-tile b { display:block; font-size:22px; line-height:1.1; } .rl-tile span { font-size:12px; color:var(--mute); }
+  .rl-tile.bad { border-color:var(--failed); } .rl-tile.bad b { color:var(--failed); } .rl-tile.good b { color:var(--done); }
+  .rl-prob { border:1px solid var(--failed); border-radius:12px; padding:10px 14px; margin-bottom:14px; background:var(--card); font-size:13px; } .rl-prob ul { margin:6px 0 0; padding-left:18px; } .rl-prob li { margin:3px 0; }
+  .rl-tools { display:flex; align-items:center; gap:8px; margin:0 0 10px; font-size:12px; color:var(--mute); } .rl-tools .sp { flex:1; } .rl-tools button { font-size:12px; padding:3px 10px; }
+  .rl-g { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:10px; overflow:hidden; }
+  .rl-g > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; padding:10px 14px; } .rl-g > summary::-webkit-details-marker { display:none; }
+  .rl-g > summary::before { content:'\25B8'; color:var(--mute); font-size:12px; transition:transform .12s; } .rl-g[open] > summary::before { transform:rotate(90deg); }
+  .rl-gt { font-weight:600; font-size:14px; } .rl-gs { color:var(--mute); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1; }
+  .rl-gc { font-size:11px; color:var(--mute); border:1px solid var(--line); border-radius:99px; padding:0 8px; } .rl-gp { font-size:11px; color:var(--failed); border:1px solid var(--failed); border-radius:99px; padding:0 8px; }
+  .rl-gb { padding:0 14px 8px; border-top:1px solid var(--line); }
+  .rl-sec { margin:12px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); font-weight:600; }
+  .rl-item { border-left:3px solid var(--line); padding:6px 0 6px 12px; margin:6px 0; }
+  .rl-item.k-enf { border-left-color:var(--done); } .rl-item.k-user { border-left-color:var(--running); } .rl-item.bad { border-left-color:var(--failed); }
+  .rl-t { font-size:13px; } .rl-t.clamp { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; cursor:pointer; } .rl-t code { background:var(--bg); padding:0 4px; border-radius:4px; font-size:12px; }
+  .rl-m { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:4px; font-size:11px; color:var(--mute); }
+  .rl-m .pill { border-radius:99px; padding:0 8px; border:1px solid currentColor; } .rl-m .pill.enf { color:var(--done); } .rl-m .pill.usr { color:var(--running); } .rl-m .pill.no { color:var(--failed); }
+  .rl-m .loc { margin-left:auto; font-family:ui-monospace,monospace; opacity:.8; }
+  .rl-issue { color:var(--failed); font-size:12px; margin-top:3px; }
 </style>
 </head>
 <body>
@@ -501,54 +517,80 @@ function setStamp(state) {
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
 }
 // ---- rules page: every active rule, where it comes from, and whether it still checks out
-let rulesData = null, rf = { q: '', kind: 'all', source: '', topic: '' };
+let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'source', open: {} };
 const rlInline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 async function loadRules() {
   document.getElementById('rulesview').innerHTML = '<div class="empty">Reading the rules…</div>';
   try { rulesData = await get('/api/rules'); } catch (e) { document.getElementById('rulesview').innerHTML = '<div class="empty">Could not load rules: ' + esc(e.message) + '</div>'; return; }
   renderRules();
 }
+function ruleCard(r) {
+  const cls = r.issues.length ? 'bad' : r.kind === 'enforced' ? 'k-enf' : r.user ? 'k-user' : '';
+  return `<div class="rl-item ${cls}">
+    <div class="rl-t ${r.text.length > 260 ? 'clamp' : ''}" title="${r.text.length > 260 ? 'Click to expand' : ''}">${rlInline(r.text)}</div>
+    <div class="rl-m">
+      ${r.kind === 'enforced' ? `<span class="pill ${r.verified ? 'enf' : 'no'}">${r.verified ? 'enforced by the CLI' : 'not found in code'}</span>` : ''}
+      ${r.user ? `<span class="pill usr">your decision${r.user.date ? ' · ' + esc(r.user.date) : ''}</span>` : ''}
+      ${r.topics.slice(0, 4).map(t => `<span>#${esc(t)}</span>`).join('')}
+      <span class="loc">${esc(r.source)}${r.line ? ':' + r.line : ''}</span>
+    </div>
+    ${r.issues.map(i => `<div class="rl-issue">${esc(i)}</div>`).join('')}
+  </div>`;
+}
 function renderRules() {
   const d = rulesData, el = document.getElementById('rulesview'); if (!d) return;
-  const q = rf.q.trim().toLowerCase();
-  const match = (r) => (rf.kind === 'all' || (rf.kind === 'enforced' && r.kind === 'enforced') || (rf.kind === 'guideline' && r.kind === 'guideline') || (rf.kind === 'user' && r.user) || (rf.kind === 'issues' && r.issues.length))
-    && (!rf.source || r.source === rf.source) && (!rf.topic || r.topics.includes(rf.topic)) && (!q || (r.text + ' ' + r.section + ' ' + r.source).toLowerCase().includes(q));
-  const shown = d.rules.filter(match);
-  const bySrc = new Map(); for (const r of shown) { if (!bySrc.has(r.source)) bySrc.set(r.source, []); bySrc.get(r.source).push(r); }
-  const kinds = [['all', 'All'], ['enforced', 'Enforced by CLI'], ['guideline', 'Guidelines'], ['user', 'Your decisions'], ['issues', 'Has issues']];
+  const q = rf.q.trim().toLowerCase(), filtered = !!(q || rf.topic || rf.kind !== 'all');
+  const kindOk = (r, k) => k === 'all' || (k === 'enforced' && r.kind === 'enforced') || (k === 'guideline' && r.kind === 'guideline') || (k === 'user' && r.user) || (k === 'issues' && r.issues.length);
+  const shown = d.rules.filter(r => kindOk(r, rf.kind) && (!rf.topic || r.topics.includes(rf.topic)) && (!q || (r.text + ' ' + r.section + ' ' + r.source).toLowerCase().includes(q)));
+  const kinds = [['all', 'All rules'], ['enforced', 'Enforced by the CLI'], ['guideline', 'Guidelines'], ['user', 'Your decisions'], ['issues', 'Has issues']];
+  const cnt = (k) => d.rules.filter(r => kindOk(r, k)).length;
+  // groups: by source file or by topic
+  const groups = new Map();
+  const put = (id, title, sub, r) => { if (!groups.has(id)) groups.set(id, { id, title, sub, rules: [] }); groups.get(id).rules.push(r); };
+  for (const r of shown) {
+    if (rf.group === 'source') { const s = d.sources.find(x => x.file === r.source) || {}; put(r.source, r.source, [s.label, s.description].filter(Boolean).join(' · '), r); }
+    else for (const t of (r.topics.length ? r.topics : ['other'])) { const c = d.coverage.find(x => x.id === t); put(t, c ? c.label : 'Other', '', r); }
+  }
+  const order = rf.group === 'source' ? d.sources.map(s => s.file) : d.coverage.map(c => c.id).concat('other');
+  const list = [...groups.values()].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  const isOpen = (g) => (g.id in rf.open ? rf.open[g.id] : filtered);
+  const group = (g) => {
+    const secs = new Map(); for (const r of g.rules) { if (!secs.has(r.section)) secs.set(r.section, []); secs.get(r.section).push(r); }
+    const probs = g.rules.filter(r => r.issues.length).length;
+    return `<details class="rl-g" data-gid="${esc(g.id)}" ${isOpen(g) ? 'open' : ''}>
+      <summary><span class="rl-gt">${esc(g.title)}</span><span class="rl-gs">${esc(clip(g.sub, 140))}</span>${probs ? `<span class="rl-gp">${probs} to fix</span>` : ''}<span class="rl-gc">${g.rules.length}</span></summary>
+      <div class="rl-gb">${[...secs].map(([s, rs]) => (secs.size > 1 || s ? `<div class="rl-sec">${esc(s || 'General')}</div>` : '') + rs.map(ruleCard).join('')).join('')}</div>
+    </details>`;
+  };
   const zero = d.coverage.filter(c => !c.count);
-  el.innerHTML = `
-    <div class="rl-sum">
-      <span class="chip"><b>${d.summary.total}</b>rules</span>
-      <span class="chip"><b>${d.summary.enforced}</b>enforced by the CLI</span>
-      <span class="chip"><b>${d.summary.user}</b>from your decisions</span>
-      <span class="chip ${d.summary.problems ? 'bad' : ''}"><b>${d.summary.problems}</b>${d.summary.problems ? 'problems to fix' : 'problems found'}</span>
-    </div>
-    ${d.problems.length ? `<div class="rl-prob"><b>Rules that no longer check out</b><ul>${d.problems.map(p => `<li><code>${esc(p.source)}:${esc(p.line)}</code> ${esc(p.msg)}</li>`).join('')}</ul></div>` : ''}
-    <div class="rl-note">Topic coverage (click to filter). Topics are guessed from keywords, so an amber topic means "check whether a rule is missing", not that something is broken.${zero.length ? ' No rules found for: <b>' + zero.map(c => esc(c.label)).join(', ') + '</b>.' : ''}</div>
-    <div class="rl-cov">${d.coverage.map(c => `<span class="${c.count ? '' : 'zero'} ${rf.topic === c.id ? 'on' : ''}" data-topic="${esc(c.id)}">${esc(c.label)} · ${c.count}</span>`).join('')}</div>
-    <div class="rl-bar">
-      <input type="text" id="rl-q" placeholder="Search rules" value="${esc(rf.q)}">
-      ${kinds.map(([k, l]) => `<button data-kind="${k}" class="${rf.kind === k ? 'on' : ''}">${l}</button>`).join('')}
-      <select id="rl-src"><option value="">All sources</option>${d.sources.map(s => `<option value="${esc(s.file)}" ${rf.source === s.file ? 'selected' : ''}>${esc(s.file)} (${s.count})</option>`).join('')}</select>
-      <button id="rl-rescan" title="Read the files again">Rescan</button>
-      <span class="rl-note" style="margin:0">${shown.length} shown · read ${esc(ago(d.generated))}</span>
-    </div>
-    ${[...bySrc].map(([src, rs]) => { const s = d.sources.find(x => x.file === src) || {}; return `<div class="rl-src">${esc(src)}<small>${esc(s.label || '')}${s.description ? ' · ' + esc(clip(s.description, 110)) : ''}</small></div>` + rs.map(r => `
-      <div class="rl-item ${r.issues.length ? 'bad' : ''}">
-        <div class="rl-t">${rlInline(r.text)}</div>
-        <div class="rl-m">
-          ${r.kind === 'enforced' ? `<span class="badge ${r.verified ? 's-done' : 's-failed'}">${r.verified ? 'enforced, verified in code' : 'not found in code'}</span>` : '<span class="badge s-pending">guideline</span>'}
-          ${r.user ? `<span class="badge s-running">your decision${r.user.date ? ' ' + esc(r.user.date) : ''}</span>` : ''}
-          ${r.topics.map(t => `<span>#${esc(t)}</span>`).join('')}
-          <span>${esc(r.section)}</span><span>${esc(src)}${r.line ? ':' + r.line : ''}</span>
-        </div>
-        ${r.issues.map(i => `<div class="rl-issue">${esc(i)}</div>`).join('')}
-      </div>`).join(''); }).join('') || '<div class="empty">No rule matches these filters.</div>'}`;
+  el.innerHTML = `<div class="rl">
+    <aside class="rl-side">
+      <div><input type="text" id="rl-q" placeholder="Search rules" value="${esc(rf.q)}"></div>
+      <div><h4>Show</h4><div class="rl-list">${kinds.map(([k, l]) => `<button class="rl-opt ${rf.kind === k ? 'on' : ''}" data-kind="${k}">${l}<em>${cnt(k)}</em></button>`).join('')}</div></div>
+      <div><h4>Group by</h4><div class="rl-seg"><button data-group="source" class="${rf.group === 'source' ? 'on' : ''}">Source</button><button data-group="topic" class="${rf.group === 'topic' ? 'on' : ''}">Topic</button></div></div>
+      <div><h4>Topics</h4><div class="rl-list">${d.coverage.map(c => `<button class="rl-opt ${rf.topic === c.id ? 'on' : ''} ${c.count ? '' : 'zero'}" data-topic="${esc(c.id)}">${esc(c.label)}<em>${c.count}</em></button>`).join('')}</div>
+        <div class="rl-note" style="margin-top:6px;font-size:11px;color:var(--mute)">Topics are guessed from keywords. An amber count of 0 means "check for a missing rule".${zero.length ? ' None found for ' + zero.map(c => esc(c.label)).join(', ') + '.' : ''}</div></div>
+    </aside>
+    <div>
+      <div class="rl-tiles">
+        <div class="rl-tile"><b>${d.summary.total}</b><span>rules in total</span></div>
+        <div class="rl-tile"><b>${d.summary.enforced}</b><span>enforced by the CLI</span></div>
+        <div class="rl-tile"><b>${d.summary.user}</b><span>from your decisions</span></div>
+        <div class="rl-tile ${d.summary.problems ? 'bad' : 'good'}"><b>${d.summary.problems}</b><span>${d.summary.problems ? 'problems to fix' : 'problems found'}</span></div>
+      </div>
+      ${d.problems.length ? `<div class="rl-prob"><b>Rules that no longer check out</b><ul>${d.problems.map(p => `<li><code>${esc(p.source)}:${esc(p.line)}</code> ${esc(p.msg)}</li>`).join('')}</ul></div>` : ''}
+      <div class="rl-tools"><span>${shown.length} of ${d.rules.length} rules · ${list.length} groups · read ${esc(ago(d.generated))}</span><span class="sp"></span>
+        <button id="rl-expand">Expand all</button><button id="rl-collapse">Collapse all</button><button id="rl-rescan" title="Read the files again">Rescan</button></div>
+      ${list.map(group).join('') || '<div class="empty">No rule matches these filters.</div>'}
+    </div></div>`;
   const q2 = document.getElementById('rl-q'); q2.oninput = (e) => { rf.q = e.target.value; const pos = e.target.selectionStart; renderRules(); const n = document.getElementById('rl-q'); n.focus(); n.setSelectionRange(pos, pos); };
-  el.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { rf.kind = b.dataset.kind; renderRules(); });
-  el.querySelectorAll('[data-topic]').forEach(b => b.onclick = () => { rf.topic = rf.topic === b.dataset.topic ? '' : b.dataset.topic; renderRules(); });
-  document.getElementById('rl-src').onchange = (e) => { rf.source = e.target.value; renderRules(); };
+  el.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { rf.kind = b.dataset.kind; rf.open = {}; renderRules(); });
+  el.querySelectorAll('[data-topic]').forEach(b => b.onclick = () => { rf.topic = rf.topic === b.dataset.topic ? '' : b.dataset.topic; rf.open = {}; renderRules(); });
+  el.querySelectorAll('[data-group]').forEach(b => b.onclick = () => { rf.group = b.dataset.group; rf.open = {}; renderRules(); });
+  el.querySelectorAll('details.rl-g').forEach(g => g.ontoggle = () => { rf.open[g.dataset.gid] = g.open; });
+  el.querySelectorAll('.rl-t.clamp').forEach(n => n.onclick = () => n.classList.toggle('clamp'));
+  const setAll = (v) => { list.forEach(g => { rf.open[g.id] = v; }); renderRules(); };
+  document.getElementById('rl-expand').onclick = () => setAll(true); document.getElementById('rl-collapse').onclick = () => setAll(false);
   document.getElementById('rl-rescan').onclick = () => { rulesData = null; loadRules(); };
 }
 window.onhashchange = applyRoute;
