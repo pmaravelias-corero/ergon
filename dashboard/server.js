@@ -344,6 +344,7 @@ http.createServer((req, res) => {
     return;
   }
   if (req.method === 'GET' && p === '/api/runs') return send(res, 200, listRuns());
+  if (req.method === 'GET' && p === '/api/rules') { try { return send(res, 200, require('../lib/rules').collect({ root: path.resolve(__dirname, '..') })); } catch (e) { return send(res, 500, { error: String(e.message || e) }); } }
   let m;
   if (req.method === 'GET' && (m = p.match(/^\/api\/runs\/([A-Z0-9-]+)$/)) && KEY_RE.test(m[1])) {
     const d = detail(m[1]); return d ? send(res, 200, d) : send(res, 404, { error: 'not found' });

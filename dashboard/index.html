@@ -109,12 +109,28 @@
   .prinfo { font-size:12px; } .prinfo .s-done,.prinfo .s-failed,.prinfo .s-blocked,.prinfo .s-pending { }
   .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
   .bar .hist { margin-left:0; }
+  /* rules page */
+  .rl-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0 14px; }
+  .rl-bar input[type=text] { width:260px; } .rl-bar select { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); }
+  .rl-bar button.on { border-color:var(--running); color:var(--running); }
+  .rl-sum { display:flex; gap:10px; flex-wrap:wrap; } .rl-sum .chip { border:1px solid var(--line); background:var(--card); border-radius:10px; padding:6px 12px; font-size:12px; color:var(--mute); } .rl-sum b { color:var(--ink); font-size:16px; margin-right:4px; }
+  .rl-sum .chip.bad { border-color:var(--failed); color:var(--failed); } .rl-sum .chip.bad b { color:var(--failed); }
+  .rl-prob { border:1px solid var(--failed); border-radius:10px; padding:8px 12px; margin:10px 0; background:var(--card); font-size:13px; } .rl-prob li { margin:3px 0; }
+  .rl-cov { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 4px; } .rl-cov span { font-size:12px; border:1px solid var(--line); border-radius:99px; padding:2px 10px; background:var(--card); cursor:pointer; } .rl-cov span.zero { border-color:var(--blocked); color:var(--blocked); } .rl-cov span.on { border-color:var(--running); color:var(--running); }
+  .rl-note { font-size:12px; color:var(--mute); margin:2px 0 8px; }
+  .rl-src { margin:16px 0 6px; font-weight:600; font-size:13px; } .rl-src small { color:var(--mute); font-weight:400; margin-left:8px; }
+  .rl-item { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; margin:6px 0; }
+  .rl-item.bad { border-color:var(--failed); }
+  .rl-item .rl-t { font-size:13px; } .rl-item code { background:var(--bg); padding:0 4px; border-radius:4px; font-size:12px; }
+  .rl-item .rl-m { display:flex; gap:8px; flex-wrap:wrap; margin-top:5px; font-size:11px; color:var(--mute); align-items:center; }
+  .rl-item .rl-m .badge { font-size:10px; } .rl-issue { color:var(--failed); font-size:12px; margin-top:4px; }
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a></nav><div id="status" class="status"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a></nav><div id="status" class="status"></div></header>
 <main>
   <section id="home" class="home"></section>
+  <section id="rulesview" hidden></section>
   <section id="runsview" hidden>
     <div id="list" class="bar"></div>
     <section id="detail"></section>
@@ -175,7 +191,7 @@ function pipe(s, labels) {
 // ---- routing: #/ is Home, #/runs[/KEY] is the run view
 let view = 'home', allRuns = [];
 const KEYRE = /^[A-Z][A-Z0-9]+-\d+$/;
-const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : 'home', key: KEYRE.test(k || '') ? k : null }; };
+const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : 'home', key: KEYRE.test(k || '') ? k : null }; };
 const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
 const openFollowups = (r) => (r.meta?.followups || []).filter(f => f.state === 'open');
 // In progress = anything not finished, plus a finished run that still has an open follow-up PR.
@@ -184,8 +200,8 @@ function resetRunState() { art = null; lastDetail = null; lastAct = null; lastLi
 function applyRoute() {
   const r = route(); view = r.view;
   if (view === 'runs') { if (r.key !== sel) { sel = r.key; resetRunState(); } } else { sel = null; curDetail = null; lastHome = null; }
-  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs';
-  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : '';
+  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules';
+  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : '';
   setStamp(); refresh();
 }
 
@@ -441,6 +457,7 @@ async function gate(name, decision) {
 async function refresh() {
   try {
     const runs = await get('/api/runs'); allRuns = runs;
+    if (view === 'rules') { if (!rulesData) await loadRules(); setStamp(); return; }
     if (view === 'home') { await renderHome(runs); setStamp(); return; }
     if (!sel) {
       const first = runs.find(inProgress);
@@ -482,6 +499,57 @@ function setStamp(state) {
   }
   const html = chips.join('');
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
+}
+// ---- rules page: every active rule, where it comes from, and whether it still checks out
+let rulesData = null, rf = { q: '', kind: 'all', source: '', topic: '' };
+const rlInline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+async function loadRules() {
+  document.getElementById('rulesview').innerHTML = '<div class="empty">Reading the rules…</div>';
+  try { rulesData = await get('/api/rules'); } catch (e) { document.getElementById('rulesview').innerHTML = '<div class="empty">Could not load rules: ' + esc(e.message) + '</div>'; return; }
+  renderRules();
+}
+function renderRules() {
+  const d = rulesData, el = document.getElementById('rulesview'); if (!d) return;
+  const q = rf.q.trim().toLowerCase();
+  const match = (r) => (rf.kind === 'all' || (rf.kind === 'enforced' && r.kind === 'enforced') || (rf.kind === 'guideline' && r.kind === 'guideline') || (rf.kind === 'user' && r.user) || (rf.kind === 'issues' && r.issues.length))
+    && (!rf.source || r.source === rf.source) && (!rf.topic || r.topics.includes(rf.topic)) && (!q || (r.text + ' ' + r.section + ' ' + r.source).toLowerCase().includes(q));
+  const shown = d.rules.filter(match);
+  const bySrc = new Map(); for (const r of shown) { if (!bySrc.has(r.source)) bySrc.set(r.source, []); bySrc.get(r.source).push(r); }
+  const kinds = [['all', 'All'], ['enforced', 'Enforced by CLI'], ['guideline', 'Guidelines'], ['user', 'Your decisions'], ['issues', 'Has issues']];
+  const zero = d.coverage.filter(c => !c.count);
+  el.innerHTML = `
+    <div class="rl-sum">
+      <span class="chip"><b>${d.summary.total}</b>rules</span>
+      <span class="chip"><b>${d.summary.enforced}</b>enforced by the CLI</span>
+      <span class="chip"><b>${d.summary.user}</b>from your decisions</span>
+      <span class="chip ${d.summary.problems ? 'bad' : ''}"><b>${d.summary.problems}</b>${d.summary.problems ? 'problems to fix' : 'problems found'}</span>
+    </div>
+    ${d.problems.length ? `<div class="rl-prob"><b>Rules that no longer check out</b><ul>${d.problems.map(p => `<li><code>${esc(p.source)}:${esc(p.line)}</code> ${esc(p.msg)}</li>`).join('')}</ul></div>` : ''}
+    <div class="rl-note">Topic coverage (click to filter). Topics are guessed from keywords, so an amber topic means "check whether a rule is missing", not that something is broken.${zero.length ? ' No rules found for: <b>' + zero.map(c => esc(c.label)).join(', ') + '</b>.' : ''}</div>
+    <div class="rl-cov">${d.coverage.map(c => `<span class="${c.count ? '' : 'zero'} ${rf.topic === c.id ? 'on' : ''}" data-topic="${esc(c.id)}">${esc(c.label)} · ${c.count}</span>`).join('')}</div>
+    <div class="rl-bar">
+      <input type="text" id="rl-q" placeholder="Search rules" value="${esc(rf.q)}">
+      ${kinds.map(([k, l]) => `<button data-kind="${k}" class="${rf.kind === k ? 'on' : ''}">${l}</button>`).join('')}
+      <select id="rl-src"><option value="">All sources</option>${d.sources.map(s => `<option value="${esc(s.file)}" ${rf.source === s.file ? 'selected' : ''}>${esc(s.file)} (${s.count})</option>`).join('')}</select>
+      <button id="rl-rescan" title="Read the files again">Rescan</button>
+      <span class="rl-note" style="margin:0">${shown.length} shown · read ${esc(ago(d.generated))}</span>
+    </div>
+    ${[...bySrc].map(([src, rs]) => { const s = d.sources.find(x => x.file === src) || {}; return `<div class="rl-src">${esc(src)}<small>${esc(s.label || '')}${s.description ? ' · ' + esc(clip(s.description, 110)) : ''}</small></div>` + rs.map(r => `
+      <div class="rl-item ${r.issues.length ? 'bad' : ''}">
+        <div class="rl-t">${rlInline(r.text)}</div>
+        <div class="rl-m">
+          ${r.kind === 'enforced' ? `<span class="badge ${r.verified ? 's-done' : 's-failed'}">${r.verified ? 'enforced, verified in code' : 'not found in code'}</span>` : '<span class="badge s-pending">guideline</span>'}
+          ${r.user ? `<span class="badge s-running">your decision${r.user.date ? ' ' + esc(r.user.date) : ''}</span>` : ''}
+          ${r.topics.map(t => `<span>#${esc(t)}</span>`).join('')}
+          <span>${esc(r.section)}</span><span>${esc(src)}${r.line ? ':' + r.line : ''}</span>
+        </div>
+        ${r.issues.map(i => `<div class="rl-issue">${esc(i)}</div>`).join('')}
+      </div>`).join(''); }).join('') || '<div class="empty">No rule matches these filters.</div>'}`;
+  const q2 = document.getElementById('rl-q'); q2.oninput = (e) => { rf.q = e.target.value; const pos = e.target.selectionStart; renderRules(); const n = document.getElementById('rl-q'); n.focus(); n.setSelectionRange(pos, pos); };
+  el.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { rf.kind = b.dataset.kind; renderRules(); });
+  el.querySelectorAll('[data-topic]').forEach(b => b.onclick = () => { rf.topic = rf.topic === b.dataset.topic ? '' : b.dataset.topic; renderRules(); });
+  document.getElementById('rl-src').onchange = (e) => { rf.source = e.target.value; renderRules(); };
+  document.getElementById('rl-rescan').onclick = () => { rulesData = null; loadRules(); };
 }
 window.onhashchange = applyRoute;
 applyRoute(); connect();
