@@ -144,6 +144,7 @@
   .rl-d .rl-meta { margin-top:8px; font-size:11px; color:var(--mute); display:flex; gap:12px; flex-wrap:wrap; } .rl-d .rl-meta code { font-size:11px; }
   .rl-issue { color:var(--failed); font-size:12px; margin-top:4px; }
   .rl-pr { padding:6px 14px; border-bottom:1px solid var(--line); font-size:12px; color:var(--mute); } .rl-pr:last-child { border-bottom:0; } .rl-pr .loc { font-family:ui-monospace,monospace; opacity:.8; margin-right:8px; }
+  .conn-btn { font:inherit; font-size:12px; margin-left:6px; padding:1px 10px; border:1px solid var(--line); border-radius:99px; background:var(--card,#fff); color:inherit; cursor:pointer; } .conn-btn:hover { background:var(--bg); }
 </style>
 </head>
 <body>
@@ -276,7 +277,7 @@ function card(r, d) {
   Object.entries(s.gates || {}).filter(([, g]) => g.status === 'requested').forEach(([n]) => attn.push(`Approval needed: ${esc(n)} gate`));
   STAGES.filter(x => ['blocked', 'failed'].includes(s.stages[x].status)).forEach(x => attn.push(`${esc(x)} ${esc(s.stages[x].status)}${s.stages[x].note ? ': ' + esc(clip(s.stages[x].note, 90)) : ''}`));
   const prs = Object.entries(s.meta.prs || {});
-  if (d && prs.some(([, p]) => p.state === 'open') && ACTIVE.has(s.status)) attn.push(d.watch?.active ? '' : `Not watching PRs. Resume with /ergon ${esc(s.key)}`);
+  if (d && prs.some(([, p]) => p.state === 'open') && ACTIVE.has(s.status)) attn.push(d.watch?.active ? '' : `Not watching PRs. <button class="conn-btn" onclick="event.stopPropagation();event.preventDefault();armWatcher('${esc(s.key)}')">Watch PRs</button>`);
   if (s.meta.merged && s.stages.resolve.status !== 'done') attn.push(`All PRs merged. Resume with /ergon ${esc(s.key)} to resolve`);
   const m = mismatch(s); if (m) attn.push(esc(m));
   const fl = (s.meta.followups || []).map(f => `<span>Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state === 'merged' ? 'done' : f.state === 'closed' ? 'failed' : 'running'}">${esc(f.state)}</span> ${prInfo(d, f)}</span>`).join('');
@@ -353,6 +354,11 @@ function md(src) {
 }
 const archivedText = (a) => (a.reason === 'auto' ? `This run was archived after ${a.days} days` : 'This run was manually archived') + ` (${new Date(a.at).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}).`;
 const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+async function armWatcher(key) {
+  const r = await fetch('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+  if (!r.ok && r.status !== 409) { let m = ''; try { m = (await r.json()).error; } catch { /* none */ } alert(`Could not start the PR watcher: ${m || r.status}`); }
+  lastDetail = null; lastHome = null; refresh();
+}
 async function archiveAct(action) {
   if (action === 'archive' && !confirm(`Archive ${sel}? Its artifacts and events are packed into one file and removed from view. You can unarchive it later.`)) return;
   const r = await fetch('/api/archive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: sel, action }) });
@@ -515,7 +521,7 @@ function setStamp(state) {
   if (d && prs.length && prs.some(p => p.state !== 'merged' && p.state !== 'closed') && ACTIVE.has(d.state.status)) {
     chips.push(d.watch?.active
       ? `<span class="conn live" title="ergon watch-pr is polling the PRs for review comments, failed checks and merge">Watching PRs &middot; polled ${esc(ago(d.watch.last_poll))}</span>`
-      : `<span class="conn reconnecting" title="No ergon watch-pr process is running for this run, so new review comments will not be noticed. Resume it with /ergon ${esc(d.state.key)}.">Not watching PRs</span>`);
+      : `<span class="conn reconnecting" title="No ergon watch-pr process is running for this run, so new review comments will not be noticed.">Not watching PRs</span><button class="conn-btn" onclick="armWatcher('${esc(d.state.key)}')" title="Start a background PR watcher for this run (polls every 60s for review comments, failed checks and merge)">Watch PRs</button>`);
   }
   const html = chips.join('');
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }

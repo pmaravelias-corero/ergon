@@ -51,7 +51,7 @@ function watchStatus(dir) {
 // the answer in <run>/prstatus.json (derived data; state.json stays owned by bin/ergon). Open follow-up PRs are
 // refreshed by `ergon followups KEY --refresh`, so a merge flips the state without anyone running it.
 // ERGON_PR_POLL_SEC sets the interval (default 180); 0 disables.
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const PR_POLL_MS = Number(process.env.ERGON_PR_POLL_SEC ?? 180) * 1000;
 const ERGON_BIN = path.join(__dirname, '..', 'bin', 'ergon');
 const sh = (cmd, args) => new Promise((res) => execFile(cmd, args, { timeout: 40000, encoding: 'utf8', env: { ...process.env, ERGON_HOME: HOME } }, (e, out) => res(e ? null : out)));
@@ -367,6 +367,35 @@ http.createServer((req, res) => {
         if (!KEY_RE.test(b.key) || !['approved', 'rejected'].includes(b.decision) || !/^[a-z]+$/.test(b.gate)) return send(res, 400, { error: 'bad request' });
         return send(res, resolveGate(b.key, b.gate, b.decision, b.comment) ? 200 : 409, { ok: true });
       } catch { return send(res, 400, { error: 'bad json' }); }
+    });
+    return;
+  }
+  // Arm a PR watcher for a run from the UI: a detached `ergon watch-pr` (heartbeat in watch.json). When it stops
+  // because something needs attention, record why as a run event so the dashboard shows it.
+  if (req.method === 'POST' && p === '/api/watch') {
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
+    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on('end', () => {
+      let b; try { b = JSON.parse(body); } catch { return send(res, 400, { error: 'bad json' }); }
+      if (!KEY_RE.test(b.key)) return send(res, 400, { error: 'bad request' });
+      const dir = path.join(RUNS, b.key), st = readJson(path.join(dir, 'state.json'), null);
+      if (!st) return send(res, 404, { error: 'no such run' });
+      if (!Object.keys(st.meta?.prs || {}).length) return send(res, 409, { error: 'this run has no PRs to watch' });
+      if (watchStatus(dir).active) return send(res, 409, { error: 'already watching' });
+      const child = spawn(process.execPath, [ERGON_BIN, 'watch-pr', b.key, '--interval', '60', '--timeout', '14400'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ERGON_HOME: HOME } });
+      let out = ''; child.stdout.on('data', (c) => { if (out.length < 4000) out += c; });
+      child.on('error', () => { broadcast(b.key); });
+      child.on('exit', async (code) => {
+        let why = ''; try { why = JSON.parse(out.trim().split('\n').pop()).reason; } catch { /* killed or crashed */ }
+        if (why && why !== 'timeout') await ergonRun(['event', b.key, `PR watcher stopped: ${why.replace(/_/g, ' ')}. Resume with /ergon ${b.key}`]);
+        broadcast(b.key);
+      });
+      child.unref();
+      setTimeout(() => broadcast(b.key), 1500);   // the heartbeat file appears on its first beat
+      return send(res, 200, { ok: true });
     });
     return;
   }
