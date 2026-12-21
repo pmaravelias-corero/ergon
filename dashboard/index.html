@@ -356,7 +356,7 @@ const archivedText = (a) => (a.reason === 'auto' ? `This run was archived after 
 const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 async function armWatcher(key) {
   const r = await fetch('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
-  if (!r.ok && r.status !== 409) { let m = ''; try { m = (await r.json()).error; } catch { /* none */ } alert(`Could not start the PR watcher: ${m || r.status}`); }
+  if (!r.ok) { let m = ''; try { m = (await r.json()).error; } catch { /* none */ } if (m !== 'already watching') alert(`PR watcher: ${m || r.status}`); }
   lastDetail = null; lastHome = null; refresh();
 }
 async function archiveAct(action) {

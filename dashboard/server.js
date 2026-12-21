@@ -394,8 +394,20 @@ http.createServer((req, res) => {
         broadcast(b.key);
       });
       child.unref();
-      setTimeout(() => broadcast(b.key), 1500);   // the heartbeat file appears on its first beat
-      return send(res, 200, { ok: true });
+      // A watcher that has something to report at once (unhandled feedback, failed checks, a merge) exits in
+      // seconds. Say so, instead of looking like the button did nothing.
+      let done = false, early = null; child.on('exit', () => { early = true; });
+      const finish = () => {
+        if (done) return; done = true; broadcast(b.key);
+        if (early) {
+          let why = ''; try { why = JSON.parse(out.trim().split('\n').pop()).reason; } catch { /* none */ }
+          const msg = { new_feedback: 'There is review feedback to handle first.', checks_failed: 'A check on the PR is failing.', merged: 'The PRs are merged.', closed_unmerged: 'A PR was closed without merging.' }[why] || 'The watcher stopped straight away.';
+          return send(res, 409, { error: `${msg} Resume the run with /ergon ${b.key}; the watcher only waits while there is nothing to act on.` });
+        }
+        return send(res, 200, { ok: true });
+      };
+      child.on('exit', () => setTimeout(finish, 300));
+      setTimeout(finish, 4000);
     });
     return;
   }

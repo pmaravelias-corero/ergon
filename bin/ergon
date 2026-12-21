@@ -419,15 +419,11 @@ const COMMANDS = {
         // later ones were deduped away), so read issue comments from the REST API, which always has one.
         const ic = JSON.parse(ghRetry(['api', `repos/${p.slug}/issues/${p.number}/comments`, '--paginate']) || '[]');
         const rvs = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/reviews`, '--paginate']) || '[]'); // same missing-id problem as comments
-        const ids = [
-          ...ic.map((c) => `ic:${c.id}`),
-          ...rvs.filter((r) => r.body || r.state !== 'COMMENTED').map((r) => `rv:${r.id}`),
-          ...rc.map((c) => `rc:${c.id}`),
-        ];
+        const ids = require('../lib/feedback').feedbackIds({ ic, rvs, rc });
         out.repos[repo] = { state: j.state, decision: j.reviewDecision, ids };
         if (j.state !== 'MERGED') out.all_merged = false;
         if (j.state === 'CLOSED') out.any_closed = true;
-        const unseen = ids.filter((i) => !(p.seen || []).includes(i));
+        const unseen = ids.filter((i) => !require('../lib/feedback').isSeen(i, p.seen || []));
         if (unseen.length) out.new_feedback.push({ repo, ids: unseen });
         const bad = (j.statusCheckRollup || []).filter((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ERROR'].includes(c.conclusion || c.state));
         if (bad.length) out.failed_checks.push({ repo, checks: bad.map((c) => c.name || c.context) });

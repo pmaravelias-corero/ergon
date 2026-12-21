@@ -31,6 +31,7 @@ Every standing rule lives in `rules/*.md`, one file per rule with a title, a sum
 
 ### Pull requests
 
+- **Address automated review feedback unless it is fundamentally wrong** (`automated-review-feedback`). Treat the automated review (the Claude Code Review job and similar bots) as feedback to act on, not to argue with. Fix every point that is valid, including readability and consistency remarks, unless it is fundamentally wrong (the claim does not match the code, or following it would break something). Do not file style points as NOT_FIX just to keep the diff small: a bot that repeats a point after the first round is telling you it still stands. When you do push back, check the claim against the code first and give a concrete reason. The reviews are edited in place and re-run after every push, so after each push wait for the review to finish and handle it before the PR is considered quiet; a watcher that has not seen the finished review has not seen the feedback.
 - **Re-run the Claude Code Review job when nothing was pushed** (`rerun-review-job`). The repo's Claude Code Review job runs only on pushed commits. When a round changed only the PR description or added comments (no push), the orchestrator re-runs it without asking: find the latest `Claude Code Review` run on the head commit (`gh api "repos/<slug>/actions/runs?branch=<branch>"`) and `gh run rerun <id> -R <slug>`. Each run posts a new placeholder comment that is edited in place, so wait for it to finish before `ergon watch-pr --ack`. The handler does not wait for a new review.
 
 ### Jira
