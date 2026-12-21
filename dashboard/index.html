@@ -516,12 +516,13 @@ function connect() {
 let stampHtml = null, connState = null;
 function setStamp(state) {
   if (state) connState = state; else if (connState !== 'disconnected' || live) connState = live ? 'live' : 'reconnecting';
-  const chips = [`<span class="conn ${connState}">${connState === 'live' ? 'Live' : connState === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>`];
   const d = curDetail, prs = Object.values(d?.state.meta.prs || {});
-  if (d && prs.length && prs.some(p => p.state !== 'merged' && p.state !== 'closed') && ACTIVE.has(d.state.status)) {
-    chips.push(d.watch?.active
-      ? `<span class="conn live" title="ergon watch-pr is polling the PRs for review comments, failed checks and merge">Watching PRs &middot; polled ${esc(ago(d.watch.last_poll))}</span>`
-      : `<span class="conn reconnecting" title="No ergon watch-pr process is running for this run, so new review comments will not be noticed.">Not watching PRs</span><button class="conn-btn" onclick="armWatcher('${esc(d.state.key)}')" title="Start a background PR watcher for this run (polls every 60s for review comments, failed checks and merge)">Watch PRs</button>`);
+  const watched = d && prs.length && prs.some(p => p.state !== 'merged' && p.state !== 'closed') && ACTIVE.has(d.state.status);
+  // Healthy is silent: "Live" carries the PR watcher detail in its tooltip. Only a missing watcher is raised.
+  const tip = watched && d.watch?.active ? ` title="Watching PRs, polled ${esc(ago(d.watch.last_poll))}"` : '';
+  const chips = [`<span class="conn ${connState}"${tip}>${connState === 'live' ? 'Live' : connState === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>`];
+  if (watched && !d.watch?.active) {
+    chips.push(`<span class="conn reconnecting" title="No ergon watch-pr process is running for this run, so new review comments will not be noticed.">Not watching PRs</span><button class="conn-btn" onclick="armWatcher('${esc(d.state.key)}')" title="Start a background PR watcher for this run (polls every 60s for review comments, failed checks and merge)">Watch PRs</button>`);
   }
   const html = chips.join('');
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
