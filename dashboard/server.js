@@ -50,9 +50,9 @@ function watchStatus(dir) {
 // Every few minutes, ask GitHub (through the user's `gh`) how each open PR of an unfinished run is doing and cache
 // the answer in <run>/prstatus.json (derived data; state.json stays owned by bin/ergon). Open follow-up PRs are
 // refreshed by `ergon followups KEY --refresh`, so a merge flips the state without anyone running it.
-// ERGON_PR_POLL_SEC sets the interval (default 180); 0 disables.
+// ERGON_PR_POLL_SEC sets the interval (default 30); 0 disables.
 const { execFile, spawn } = require('child_process');
-const PR_POLL_MS = Number(process.env.ERGON_PR_POLL_SEC ?? 180) * 1000;
+const PR_POLL_MS = Number(process.env.ERGON_PR_POLL_SEC ?? 30) * 1000;
 const ERGON_BIN = path.join(__dirname, '..', 'bin', 'ergon');
 const sh = (cmd, args) => new Promise((res) => execFile(cmd, args, { timeout: 40000, encoding: 'utf8', env: { ...process.env, ERGON_HOME: HOME } }, (e, out) => res(e ? null : out)));
 const FAILED = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED']);
