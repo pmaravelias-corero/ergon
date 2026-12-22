@@ -51,7 +51,7 @@ function watchStatus(dir) {
 // the answer in <run>/prstatus.json (derived data; state.json stays owned by bin/ergon). Open follow-up PRs are
 // refreshed by `ergon followups KEY --refresh`, so a merge flips the state without anyone running it.
 // ERGON_PR_POLL_SEC sets the interval (default 30); 0 disables.
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const PR_POLL_MS = Number(process.env.ERGON_PR_POLL_SEC ?? 30) * 1000;
 const ERGON_BIN = path.join(__dirname, '..', 'bin', 'ergon');
 const sh = (cmd, args) => new Promise((res) => execFile(cmd, args, { timeout: 40000, encoding: 'utf8', env: { ...process.env, ERGON_HOME: HOME } }, (e, out) => res(e ? null : out)));
@@ -78,13 +78,6 @@ async function pollPrs() {
         const f = path.join(RUNS, s.key, 'prstatus.json');
         try { fs.writeFileSync(f + '.tmp', JSON.stringify({ updated: new Date().toISOString(), prs })); fs.renameSync(f + '.tmp', f); } catch { /* run dir gone */ }
       }
-      if ((s.meta?.followups || []).some((f) => f.state === 'open')) await sh(process.execPath, [ERGON_BIN, 'followups', s.key, '--refresh']);
-      // A merge must not depend on a Claude session being alive to notice it: when every main PR is merged on GitHub,
-      // let the CLI (the single state writer) record it. One `watch-pr` pass sets meta.merged, which unblocks `resolve`.
-      const main = Object.values(s.meta?.prs || {});
-      if (main.length && !s.meta.merged && main.every((p) => p.state === 'merged' || prs[`${p.slug}#${p.number}`]?.state === 'MERGED')) {
-        await sh(process.execPath, [ERGON_BIN, 'watch-pr', s.key, '--timeout', '1', '--interval', '1']);
-      }
     }
   } finally { polling = false; }
 }
@@ -96,40 +89,6 @@ if (PR_POLL_MS > 0) {
   });
 } else console.log('PR poller: disabled (ERGON_PR_POLL_SEC=0)');
 
-// ---- Needs-you notifications --------------------------------------------------------------------
-// Every 20s (and after each PR poll) work out what newly needs the user for each unfinished run and send a desktop
-// toast once per transition: an approval gate, a blocked or failed stage, a PR approved, changes requested, checks
-// failing, or merged. The first pass after startup only records the current state, so restarting the dashboard does
-// not replay old events. ERGON_NOTIFY=0 disables (see lib/notify.js).
-const { notify } = require('../lib/notify');
-const attnSeen = new Map(); // key -> Set of attention ids already announced
-function attention(s, ps) {
-  const out = new Map();
-  for (const [n, g] of Object.entries(s.gates || {})) if (g.status === 'requested') out.set(`gate:${n}`, `Approval needed: ${n} gate`);
-  for (const [n, st] of Object.entries(s.stages || {})) if (st.status === 'blocked' || st.status === 'failed') out.set(`stage:${n}:${st.status}`, `${n} ${st.status}${st.note ? ': ' + st.note : ''}`);
-  if (s.meta?.merged && s.stages?.resolve?.status !== 'done') out.set('resolve:ready', `All PRs merged: ready to resolve (/ergon ${s.key})`);
-  const prs = [...Object.entries(s.meta?.prs || {}).map(([r, p]) => [r, p]), ...(s.meta?.followups || []).map((f) => [`${f.repo} follow-up`, f])];
-  for (const [label, p] of prs) {
-    const id = `${p.slug || label}#${p.number}`, x = ps?.prs?.[id];
-    if (p.state === 'merged') { out.set(`pr:${id}:merged`, `${label} #${p.number} merged`); continue; }
-    if (p.state === 'closed' || !x) continue;
-    if (x.review === 'APPROVED') out.set(`pr:${id}:approved`, `${label} #${p.number} approved`);
-    if (x.review === 'CHANGES_REQUESTED') out.set(`pr:${id}:changes`, `${label} #${p.number}: changes requested`);
-    if (x.checks && x.checks.fail > 0) out.set(`pr:${id}:checks`, `${label} #${p.number}: ${x.checks.fail} check(s) failing`);
-  }
-  return out;
-}
-function notifyTick() {
-  const first = attnSeen.size === 0 && !notifyTick.primed; notifyTick.primed = true;
-  for (const s of listRuns()) {
-    const open = s.status !== 'done' || (s.meta?.followups || []).some((f) => f.state === 'open');
-    if (!open) { attnSeen.delete(s.key); continue; }
-    const cur = attention(s, readJson(path.join(RUNS, s.key, 'prstatus.json'), null)), seen = attnSeen.get(s.key) || new Set();
-    for (const [id, msg] of cur) if (!seen.has(id) && !first) notify(`Ergon: ${s.key}`, msg, `http://localhost:${PORT}/#/runs/${s.key}`);
-    attnSeen.set(s.key, new Set(cur.keys()));   // an item that clears and returns is announced again
-  }
-}
-setTimeout(notifyTick, 3000).unref(); setInterval(notifyTick, Number(process.env.ERGON_NOTIFY_SEC || 20) * 1000).unref();
 
 // ---- Live agent activity -------------------------------------------------------------------
 // Read-only view of what each sub-agent is doing, built from the transcripts Claude Code already writes to
@@ -367,47 +326,6 @@ http.createServer((req, res) => {
         if (!KEY_RE.test(b.key) || !['approved', 'rejected'].includes(b.decision) || !/^[a-z]+$/.test(b.gate)) return send(res, 400, { error: 'bad request' });
         return send(res, resolveGate(b.key, b.gate, b.decision, b.comment) ? 200 : 409, { ok: true });
       } catch { return send(res, 400, { error: 'bad json' }); }
-    });
-    return;
-  }
-  // Arm a PR watcher for a run from the UI: a detached `ergon watch-pr` (heartbeat in watch.json). When it stops
-  // because something needs attention, record why as a run event so the dashboard shows it.
-  if (req.method === 'POST' && p === '/api/watch') {
-    const origin = req.headers.origin;
-    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
-    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
-    let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
-    req.on('end', () => {
-      let b; try { b = JSON.parse(body); } catch { return send(res, 400, { error: 'bad json' }); }
-      if (!KEY_RE.test(b.key)) return send(res, 400, { error: 'bad request' });
-      const dir = path.join(RUNS, b.key), st = readJson(path.join(dir, 'state.json'), null);
-      if (!st) return send(res, 404, { error: 'no such run' });
-      if (!Object.keys(st.meta?.prs || {}).length) return send(res, 409, { error: 'this run has no PRs to watch' });
-      if (watchStatus(dir).active) return send(res, 409, { error: 'already watching' });
-      const child = spawn(process.execPath, [ERGON_BIN, 'watch-pr', b.key, '--interval', '60', '--timeout', '14400'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ERGON_HOME: HOME } });
-      let out = ''; child.stdout.on('data', (c) => { if (out.length < 4000) out += c; });
-      child.on('error', () => { broadcast(b.key); });
-      child.on('exit', async (code) => {
-        let why = ''; try { why = JSON.parse(out.trim().split('\n').pop()).reason; } catch { /* killed or crashed */ }
-        if (why && why !== 'timeout') await ergonRun(['event', b.key, `PR watcher stopped: ${why.replace(/_/g, ' ')}. Resume with /ergon ${b.key}`]);
-        broadcast(b.key);
-      });
-      child.unref();
-      // A watcher that has something to report at once (unhandled feedback, failed checks, a merge) exits in
-      // seconds. Say so, instead of looking like the button did nothing.
-      let done = false, early = null; child.on('exit', () => { early = true; });
-      const finish = () => {
-        if (done) return; done = true; broadcast(b.key);
-        if (early) {
-          let why = ''; try { why = JSON.parse(out.trim().split('\n').pop()).reason; } catch { /* none */ }
-          const msg = { new_feedback: 'There is review feedback to handle first.', checks_failed: 'A check on the PR is failing.', merged: 'The PRs are merged.', closed_unmerged: 'A PR was closed without merging.' }[why] || 'The watcher stopped straight away.';
-          return send(res, 409, { error: `${msg} Resume the run with /ergon ${b.key}; the watcher only waits while there is nothing to act on.` });
-        }
-        return send(res, 200, { ok: true });
-      };
-      child.on('exit', () => setTimeout(finish, 300));
-      setTimeout(finish, 4000);
     });
     return;
   }

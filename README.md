@@ -33,7 +33,7 @@ ergon push KEY REPO        # push a ticket branch: right credentials per remote,
 |---|---|
 | No implementation before the plan is approved | `ergon start implement` checks the plan gate |
 | No PR unless the tester returned PASS for every repo, on the exact commit that will be pushed | `ergon start pr` checks verdict and HEAD vs tested SHA |
-| No Jira resolve before all PRs are merged | `ergon start resolve` checks `meta.merged` (set by `ergon watch-pr`) |
+| No Jira resolve before all PRs are merged | `ergon start resolve` checks `meta.merged` (set by `ergon watch`) |
 | Artifacts are well formed and stay inside the run dir | `ergon done` |
 | Fixed-port dev stacks are not used concurrently | `ergon lock` |
 
@@ -42,10 +42,10 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
 
 ## Dashboard: real-time and Jira
 
-- The server sends a desktop notification (a Windows toast on WSL, `osascript` on macOS, `notify-send` on Linux) when something newly needs you: an approval gate, a blocked or failed stage, a PR approved, changes requested, checks failing, or a merge. It announces each transition once and stays quiet on startup. `ERGON_NOTIFY=0` turns it off.
+- Desktop toasts come from the session, not the dashboard: `ergon watch` sends one when a merge, new review activity or a failing check wakes the session, and `ergon notify KEY "..."` when it needs you (a gate, the Root Cause). Each toast opens the run in the dashboard (a Windows toast on WSL, `osascript` on macOS, `notify-send` on Linux). `ERGON_NOTIFY=0` turns them off.
 - Two pages. **Home** (`#/`) explains how to start a task from Claude Code (nothing is started from the dashboard) and lists only what is in progress: unfinished runs, plus finished runs with an open follow-up PR, each with its stage, PRs and anything that needs you. **Runs** (`#/runs/KEY`) is the full detail of one run, with chips for in-progress runs and a History dropdown for finished ones.
 - Archiving: finished (`done`) runs with no open follow-up PR can be archived. `ergon archive KEY` (or the Archive button on the run page) packs everything but `state.json` into `<run>/archive.tar.gz` and deletes the originals; the run stays in the list and the page says whether it was archived manually or automatically after N days. An archived run is read-only until `ergon unarchive KEY` (or the Unarchive button) restores it. The dashboard server archives runs not updated for `ERGON_ARCHIVE_DAYS` days (default 30, `0` disables) shortly after start and every 6 hours. Worktrees are separate and are removed at resolve.
-- The dashboard server polls GitHub through `gh` every 30 seconds (`ERGON_PR_POLL_SEC`, `0` disables) for each open PR of an unfinished run and shows review state, check results and conflicts on the PR chips. It caches that in `<run>/prstatus.json` and refreshes open follow-up PRs through `ergon followups KEY --refresh`, so a merged follow-up flips without anyone running a command. `state.json` is still written only by `ergon`.
+- The dashboard server polls GitHub through `gh` every 30 seconds (`ERGON_PR_POLL_SEC`, `0` disables) for each open PR of an unfinished run and shows review state, check results and conflicts on the PR chips. It caches that in `<run>/prstatus.json` for display only: the dashboard never writes state. The session records merges and refreshes follow-up PRs (`ergon watch`, `ergon followups KEY --refresh`).
 
 - Live updates over server-sent events (file watcher), with a slow poll as fallback. Header shows live/reconnecting.
 - Sub-agents report milestones with `ergon progress KEY <stage> [--repo R] [--pct N] "msg"`; the dashboard shows them on running stages.

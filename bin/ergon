@@ -158,6 +158,67 @@ function archiveRun(key, reason, days, dry, sweep) {
   const tmpS = statePath(key) + '.tmp'; fs.writeFileSync(tmpS, JSON.stringify(s, null, 2)); fs.renameSync(tmpS, statePath(key));
   return { done: true, bytes: packed };
 }
+function prSnap(key) {
+  const s = load(key); const out = { repos: {}, all_merged: true, any_closed: false, new_feedback: [], failed_checks: [] };
+  const prs = Object.entries(s.meta.prs);
+  if (!prs.length) die('no PRs recorded');
+  for (const [repo, p] of prs) {
+    if (p.host !== 'github') die(`watch-pr: host "${p.host}" not supported yet (repo ${repo}); see config/profiles.json`);
+    const j = JSON.parse(ghRetry(['pr', 'view', String(p.number), '-R', p.slug, '--json', 'state,mergedAt,reviewDecision,statusCheckRollup,reviews,comments']));
+    const rc = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/comments`, '--paginate']) || '[]');
+    // `gh pr view --json comments` has no id in some gh versions (every comment became "ic:undefined" and
+    // later ones were deduped away), so read issue comments from the REST API, which always has one.
+    const ic = JSON.parse(ghRetry(['api', `repos/${p.slug}/issues/${p.number}/comments`, '--paginate']) || '[]');
+    const rvs = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/reviews`, '--paginate']) || '[]'); // same missing-id problem as comments
+    const ids = require('../lib/feedback').feedbackIds({ ic, rvs, rc });
+    out.repos[repo] = { state: j.state, decision: j.reviewDecision, ids };
+    if (j.state !== 'MERGED') out.all_merged = false;
+    if (j.state === 'CLOSED') out.any_closed = true;
+    const unseen = ids.filter((i) => !require('../lib/feedback').isSeen(i, p.seen || []));
+    if (unseen.length) out.new_feedback.push({ repo, ids: unseen });
+    const bad = (j.statusCheckRollup || []).filter((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ERROR'].includes(c.conclusion || c.state));
+    if (bad.length) out.failed_checks.push({ repo, checks: bad.map((c) => c.name || c.context) });
+  }
+  return out;
+}
+
+// The state change for "every PR merged": the one place that records it. It also closes the feedback stage, which
+// is over once the PRs merge, so the run reads "ready to resolve" instead of a feedback stage stuck on "running".
+function recordMerged(key) {
+  withLock(runDir(key), () => {
+    const f = load(key); f.meta.merged = true; for (const p of Object.values(f.meta.prs)) p.state = 'merged';
+    const fb = f.stages.feedback;
+    if (fb && fb.status !== 'done') {
+      const arts = path.join(runDir(key), 'artifacts');
+      let art = fs.existsSync(arts) ? fs.readdirSync(arts).filter((n) => /^07-feedback-.*\.md$/.test(n)).sort().pop() : null;
+      if (!art) {
+        art = '07-feedback-merged.md'; fs.mkdirSync(arts, { recursive: true });
+        fs.writeFileSync(path.join(arts, art), '## Round\nNo review round was needed: every PR merged.\n\n## Triage\nNo feedback to triage.\n\n## Needs human\nNone.\n');
+      }
+      Object.assign(fb, { status: 'done', finished: now(), artifact: art, summary: fb.summary || 'all PRs merged' }); delete fb.progress;
+    }
+    rollup(f, 'feedback'); overall(f); save(f);
+    event(key, 'all PRs merged'); if (fb && fb.status === 'done') event(key, 'feedback closed: all PRs merged');
+  });
+}
+// Which event, if any, a PR snapshot means for the run (same rules for one run and for all runs).
+function prReason(o) {
+  if (o.any_closed) return 'closed_unmerged';
+  if (o.all_merged) return 'merged';
+  if (o.new_feedback.length) return 'new_feedback';
+  if (o.failed_checks.length) return 'checks_failed';
+  return null;
+}
+const dashUrl = (key) => `http://localhost:${process.env.PORT || 3040}/#/runs/${key}`;
+function toastFor(key, reason, o) {
+  const repos = (list) => list.map((x) => x.repo).join(', ');
+  const approved = o.new_feedback.length && o.new_feedback.every((x) => o.repos?.[x.repo]?.decision === 'APPROVED');
+  const msg = { merged: 'All PRs merged', closed_unmerged: 'A PR was closed without merging',
+    new_feedback: approved ? `Approved: ${repos(o.new_feedback)}` : `New review activity: ${repos(o.new_feedback)}`,
+    checks_failed: `Checks failing: ${repos(o.failed_checks)}` }[reason];
+  return msg ? require('../lib/notify').notify(`Ergon: ${key}`, msg, dashUrl(key)) : Promise.resolve();
+}
+
 const COMMANDS = {
   init(pos, opt) {
     const [key] = pos;
@@ -407,29 +468,7 @@ const COMMANDS = {
   // Exits when something needs attention. Run it with run_in_background.
   'watch-pr'(pos, opt) {
     const [key] = pos;
-    const snap = () => {
-      const s = load(key); const out = { repos: {}, all_merged: true, any_closed: false, new_feedback: [], failed_checks: [] };
-      const prs = Object.entries(s.meta.prs);
-      if (!prs.length) die('no PRs recorded');
-      for (const [repo, p] of prs) {
-        if (p.host !== 'github') die(`watch-pr: host "${p.host}" not supported yet (repo ${repo}); see config/profiles.json`);
-        const j = JSON.parse(ghRetry(['pr', 'view', String(p.number), '-R', p.slug, '--json', 'state,mergedAt,reviewDecision,statusCheckRollup,reviews,comments']));
-        const rc = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/comments`, '--paginate']) || '[]');
-        // `gh pr view --json comments` has no id in some gh versions (every comment became "ic:undefined" and
-        // later ones were deduped away), so read issue comments from the REST API, which always has one.
-        const ic = JSON.parse(ghRetry(['api', `repos/${p.slug}/issues/${p.number}/comments`, '--paginate']) || '[]');
-        const rvs = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/reviews`, '--paginate']) || '[]'); // same missing-id problem as comments
-        const ids = require('../lib/feedback').feedbackIds({ ic, rvs, rc });
-        out.repos[repo] = { state: j.state, decision: j.reviewDecision, ids };
-        if (j.state !== 'MERGED') out.all_merged = false;
-        if (j.state === 'CLOSED') out.any_closed = true;
-        const unseen = ids.filter((i) => !require('../lib/feedback').isSeen(i, p.seen || []));
-        if (unseen.length) out.new_feedback.push({ repo, ids: unseen });
-        const bad = (j.statusCheckRollup || []).filter((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ERROR'].includes(c.conclusion || c.state));
-        if (bad.length) out.failed_checks.push({ repo, checks: bad.map((c) => c.name || c.context) });
-      }
-      return out;
-    };
+    const snap = () => prSnap(key);
     if (opt.ack) { // mark everything currently on the PRs as handled
       const o = snap();
       withLock(runDir(key), () => { const s = load(key); for (const [repo, v] of Object.entries(o.repos)) s.meta.prs[repo].seen = v.ids; save(s); });
@@ -449,16 +488,63 @@ const COMMANDS = {
           if (Date.now() - t0 > max) { console.log('{"reason":"timeout"}'); process.exit(0); }
           await sleep(iv); continue;
         }
-        let reason = null;
-        if (o.any_closed) reason = 'closed_unmerged';
-        else if (o.all_merged) { reason = 'merged'; withLock(runDir(key), () => { const f = load(key); f.meta.merged = true; for (const p of Object.values(f.meta.prs)) p.state = 'merged'; save(f); event(key, 'all PRs merged'); }); }
-        else if (o.new_feedback.length) reason = 'new_feedback';
-        else if (o.failed_checks.length) reason = 'checks_failed';
-        if (reason) { console.log(JSON.stringify({ reason, ...o, repos: undefined })); process.exit(0); }
+        const reason = prReason(o);
+        if (reason === 'merged') recordMerged(key);
+        if (reason) { await toastFor(key, reason, o); console.log(JSON.stringify({ reason, ...o, repos: undefined })); process.exit(0); }
         if (Date.now() - t0 > max) { console.log('{"reason":"timeout"}'); process.exit(0); }
         await sleep(iv);
       }
     })();
+  },
+  // ergon watch [--interval 30] [--timeout 3600]
+  // Watches the PRs of EVERY open run at once and exits when any of them needs attention, printing
+  // {"events":[{"key","reason",...}]}. The /ergon session runs it with run_in_background, so a merge, new review
+  // feedback or a failing check wakes the session, which then acts on it. It also reports runs that merged while
+  // nothing was watching and have not started resolve. The session owns the runs: nothing else acts on them.
+  watch(pos, opt) {
+    const iv = (Number(opt.interval) || 30) * 1000, max = (Number(opt.timeout) || 3600) * 1000, t0 = Date.now();
+    const open = () => {
+      const out = [];
+      for (const k of fs.existsSync(RUNS) ? fs.readdirSync(RUNS) : []) {
+        if (!/^[A-Z][A-Z0-9]+-\d+$/.test(k)) continue;
+        let s; try { s = JSON.parse(fs.readFileSync(statePath(k), 'utf8')); } catch { continue; }
+        const prs = Object.values(s.meta?.prs || {});
+        if (s.archive || s.status === 'done' || !prs.length || !prs.every((p) => p.host === 'github')) continue;
+        if (s.meta.merged && !(s.stages.resolve && s.stages.resolve.status === 'pending')) continue; // resolve already started
+        out.push({ key: k, mergedUnresolved: !!s.meta.merged });
+      }
+      return out;
+    };
+    const beats = new Set();
+    const beat = (k) => { const f = path.join(runDir(k), 'watch.json'); beats.add(f); try { fs.writeFileSync(f, JSON.stringify({ pid: process.pid, started: new Date(t0).toISOString(), interval: iv / 1000, last_poll: now(), scope: 'all' })); } catch { /* best effort */ } };
+    const clear = () => { for (const f of beats) { try { fs.rmSync(f, { force: true }); } catch { /* ignore */ } } };
+    process.on('exit', clear); process.on('SIGTERM', () => process.exit(143)); process.on('SIGINT', () => process.exit(130));
+    (async () => {
+      for (;;) {
+        const runs = open();
+        if (!runs.length) { console.log('{"reason":"nothing_to_watch"}'); process.exit(0); }
+        const events = [];
+        for (const { key, mergedUnresolved } of runs) {
+          beat(key);
+          if (mergedUnresolved) { events.push({ key, reason: 'merged' }); continue; }
+          let o; try { o = prSnap(key); } catch { continue; } // GitHub hiccup: try again next round
+          const reason = prReason(o);
+          if (!reason) continue;
+          if (reason === 'merged') recordMerged(key);
+          events.push({ key, reason, ...o, repos: undefined });
+          await toastFor(key, reason, o);
+        }
+        if (events.length) { console.log(JSON.stringify({ events })); process.exit(0); }
+        if (Date.now() - t0 > max) { console.log('{"reason":"timeout"}'); process.exit(0); }
+        await sleep(iv);
+      }
+    })();
+  },
+  // ergon notify KEY "message": a desktop toast that opens the run in the dashboard. The session uses it when it
+  // needs the user (an approval gate, the Root Cause question, a blocked stage) so they are not left waiting unseen.
+  notify(pos) {
+    const [key, ...msg] = pos; if (!key || !msg.length) die('usage: ergon notify KEY "message"');
+    require('../lib/notify').notify(`Ergon: ${key}`, msg.join(' '), dashUrl(key)).then(() => console.log('sent'));
   },
   // ergon lock acquire|release NAME [--holder KEY] : mutual exclusion for shared dev stacks (fixed ports)
   lock(pos, opt) {
@@ -589,7 +675,7 @@ Used by the /ergon skill and its agents; you rarely need them:
   if (all) console.log(`\nAll commands:\n  ${Object.keys(COMMANDS).join('\n  ')}\nstages: ${STAGES.join(' > ')}`);
   process.exit(cmd && !['help', '--help', '--all'].includes(cmd) ? 1 : 0);
 }
-const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'lock', 'dashboard', 'push', 'open', 'archive', 'unarchive']);
+const UNLOCKED = new Set(['init', 'path', 'show', 'list', 'watch-pr', 'watch', 'notify', 'lock', 'dashboard', 'push', 'open', 'archive', 'unarchive']);
 // An archived run's files are packed away: refuse to change it until it is unarchived.
 if (/^[A-Z][A-Z0-9]+-\d+$/.test(pos[0] || '') && !['show', 'path', 'list', 'open', 'dashboard', 'lock', 'archive', 'unarchive'].includes(cmd)) {
   try { if (JSON.parse(fs.readFileSync(statePath(pos[0]), 'utf8')).archive) die(`${pos[0]} is archived; run: ergon unarchive ${pos[0]}`, 3); } catch (e) { if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; }
