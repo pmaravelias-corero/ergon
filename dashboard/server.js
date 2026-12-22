@@ -125,7 +125,7 @@ function notifyTick() {
     const open = s.status !== 'done' || (s.meta?.followups || []).some((f) => f.state === 'open');
     if (!open) { attnSeen.delete(s.key); continue; }
     const cur = attention(s, readJson(path.join(RUNS, s.key, 'prstatus.json'), null)), seen = attnSeen.get(s.key) || new Set();
-    for (const [id, msg] of cur) if (!seen.has(id) && !first) notify(`Ergon: ${s.key}`, msg);
+    for (const [id, msg] of cur) if (!seen.has(id) && !first) notify(`Ergon: ${s.key}`, msg, `http://localhost:${PORT}/#/runs/${s.key}`);
     attnSeen.set(s.key, new Set(cur.keys()));   // an item that clears and returns is announced again
   }
 }
