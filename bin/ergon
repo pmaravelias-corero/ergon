@@ -25,7 +25,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 const STAGES = ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve', 'verify'];
 // Deployment tiers the verify stage tracks, and the states a tier can be in.
-const TIERS = ['dev-tier', 'stage', 'production'];
+const TIERS = ['dev-tier', 'stage'];   // production is out of scope: the user has no access to it
 const TIER_STATUS = ['pending', 'deployed', 'verified', 'not-applicable'];
 // Stages that run once per affected repo.
 const PER_REPO = new Set(['implement', 'test', 'pr']);
@@ -327,7 +327,7 @@ const COMMANDS = {
     rollup(s, name); overall(s); save(s);
     event(key, `${name}${opt.repo ? ':' + opt.repo : ''} done${opt.verdict ? ' [' + opt.verdict + ']' : ''}: ${opt.summary || ''}`);
   },
-  // ergon tier KEY <dev-tier|stage|production> <pending|deployed|verified|not-applicable> [--sha C] [--note T]
+  // ergon tier KEY <dev-tier|stage> <pending|deployed|verified|not-applicable> [--sha C] [--note T]
   tier(pos, opt) {
     const [key, tier, status] = pos; const s = load(key);
     if (!TIERS.includes(tier)) die(`tier must be one of ${TIERS.join(', ')}`);

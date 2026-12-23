@@ -286,10 +286,6 @@ if (ARCHIVE_DAYS > 0) { setTimeout(archiveSweep, 15000).unref(); setInterval(arc
 
 require('./jira-poller').start({ runsDir: RUNS, keyRe: KEY_RE, intervalSecs: Number(process.env.ERGON_JIRA_POLL_SECS) || 60 });
 
-// AWS SSO login button (lib/sso.js): the only command the dashboard runs besides `ergon archive`/`unarchive`.
-const sso = require('../lib/sso');
-function ssoView() { const profiles = sso.listProfiles(); return { ...sso.status(), profiles, defaultProfile: profiles.includes(process.env.AWS_PROFILE) ? process.env.AWS_PROFILE : null }; }
-
 http.createServer((req, res) => {
   // DNS-rebinding / CSRF guard: only accept our own host and origin.
   const hostOk = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '');
@@ -345,21 +341,6 @@ http.createServer((req, res) => {
       const r = await ergonRun([b.action, b.key]);
       broadcast(b.key);
       return send(res, r.ok ? 200 : 409, r.ok ? { ok: true } : { error: r.err.replace(/^ergon: /, '') });
-    });
-    return;
-  }
-  if (req.method === 'GET' && p === '/api/sso') return send(res, 200, ssoView());
-  if (req.method === 'POST' && p === '/api/sso') {
-    const origin = req.headers.origin;
-    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
-    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
-    let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
-    req.on('end', () => {
-      let b; try { b = JSON.parse(body || '{}'); } catch { return send(res, 400, { error: 'bad json' }); }
-      if (b === null || typeof b !== 'object' || (b.profile != null && typeof b.profile !== 'string')) return send(res, 400, { error: 'bad request' });
-      try { sso.start({ profile: b.profile || undefined }); } catch (e) { return send(res, e.code === 'BAD_PROFILE' ? 400 : 500, { error: e.code === 'BAD_PROFILE' ? 'unknown profile' : 'could not start' }); }
-      return send(res, 200, ssoView());
     });
     return;
   }

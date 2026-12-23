@@ -139,13 +139,15 @@ test('done verify needs every tier verified or not-applicable; the run is done o
   const key = 'CORE-9201'; ok(ergon('init', key));
   editState(key, (s) => { for (const x of Object.keys(s.stages)) if (x !== 'verify') s.stages[x].status = 'done'; s.status = 'running'; });
   ok(ergon('start', key, 'verify'));
-  assert.deepStrictEqual(Object.keys(readState(key).meta.tiers), ['dev-tier', 'stage', 'production']);
+  assert.deepStrictEqual(Object.keys(readState(key).meta.tiers), ['dev-tier', 'stage']);
   art(key, '09-verify.md', verifyDoc);
-  fails(ergon('done', key, 'verify', '--artifact', '09-verify.md'), /dev-tier, stage, production/);
-  ok(ergon('tier', key, 'dev-tier', 'verified')); ok(ergon('tier', key, 'stage', 'verified'));
-  fails(ergon('done', key, 'verify', '--artifact', '09-verify.md'), /production/);
+  fails(ergon('done', key, 'verify', '--artifact', '09-verify.md'), /dev-tier, stage/);
+  ok(ergon('tier', key, 'dev-tier', 'verified'));
+  fails(ergon('done', key, 'verify', '--artifact', '09-verify.md'), /not yet: stage/);
+  fails(ergon('tier', key, 'production', 'verified'), /tier must be one of/);
   assert.notStrictEqual(readState(key).status, 'done'); assert.strictEqual(readState(key).current, 'verify');
-  ok(ergon('tier', key, 'production', 'not-applicable', '--note', 'flag off'));
+  editState(key, (s) => { s.meta.tiers.production = { status: 'pending' }; });   // a legacy production entry never blocks
+  ok(ergon('tier', key, 'stage', 'not-applicable', '--note', 'flag off'));
   ok(ergon('done', key, 'verify', '--artifact', '09-verify.md'));
   assert.strictEqual(readState(key).status, 'done');
 });
