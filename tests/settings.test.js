@@ -109,3 +109,30 @@ test('models: shipped choices validate, an invalid alias is reported and the def
   const by = Object.fromEntries(r.issues.map((i) => [i.path, i.problem]));
   assert.match(by['models.agents.scout'], /must be one of inherit, fable, opus, sonnet, haiku/); assert.match(by['models.default'], /must be one of/);
 });
+
+test('ergon model and models read the effective settings, accept the ergon- prefix, and reject unknown agents', () => {
+  fs.rmSync(userFile, { force: true });
+  assert.strictEqual(cli('model', 'planner').stdout.trim(), 'opus'); assert.strictEqual(cli('model', 'ergon-pr-opener').stdout.trim(), 'haiku');
+  const bad = cli('model', 'nobody'); assert.notStrictEqual(bad.status, 0); assert.match(bad.stderr, /unknown agent "nobody" \(one of analyst, scout, planner/);
+  assert.notStrictEqual(cli('model').status, 0);
+  writeUser({ models: { agents: { planner: 'fable', scout: 'turbo' } } });
+  assert.strictEqual(cli('model', 'planner').stdout.trim(), 'fable'); assert.strictEqual(cli('model', 'scout').stdout.trim(), 'sonnet');   // the invalid alias falls back to the default
+  const t = cli('models').stdout; assert.match(t, /^agent\s+model\s+task\s+source/m); assert.match(t, /ergon-planner\s+fable\s+Write the implementation and test plan\s+user/); assert.match(t, /ergon-scout\s+sonnet\s+.*\s+default/); assert.match(t, /default \(agents without an entry\): inherit/);
+  fs.rmSync(userFile, { force: true });
+});
+
+test('ergon start --model is validated, stored on the stage (and per repo), logged, and optional', () => {
+  const key = 'CORE-9710'; assert.strictEqual(cli('init', key).status, 0); writeUser({ github: { repos: ['demo'] } });
+  assert.strictEqual(cli('set', key, 'repos=demo').status, 0);
+  assert.notStrictEqual(cli('start', key, 'analyze', '--model', 'gpt').status, 0); assert.match(cli('start', key, 'analyze', '--model', 'gpt').stderr, /--model must be one of inherit, fable, opus, sonnet, haiku/);
+  assert.notStrictEqual(cli('start', key, 'analyze', '--model').status, 0);
+  assert.strictEqual(cli('start', key, 'analyze', '--model', 'sonnet').status, 0); assert.strictEqual(state(key).stages.analyze.model, 'sonnet');
+  assert.match(fs.readFileSync(path.join(HOME, 'runs', key, 'events.jsonl'), 'utf8'), /analyze started \(attempt 1\) \[model sonnet\]/);
+  assert.strictEqual(cli('start', key, 'analyze').status, 0); assert.ok(!('model' in state(key).stages.analyze), 'a restart without --model clears it');
+  assert.strictEqual(cli('start', key, 'locate').status, 0); assert.ok(!('model' in state(key).stages.locate));   // old flows keep working
+  // per-repo stage: tester on one repo
+  const p = path.join(HOME, 'runs', key, 'state.json'), s = state(key); s.gates = {}; s.stages.plan.status = 'done'; fs.writeFileSync(p, JSON.stringify(s));
+  assert.strictEqual(cli('start', key, 'implement', '--repo', 'demo', '--model', 'opus').status, 0);
+  assert.strictEqual(state(key).stages.implement.by_repo.demo.model, 'opus');
+  fs.rmSync(userFile, { force: true });
+});

@@ -38,6 +38,9 @@ function requireRepo(repo) {
   if (!repo || allowedRepos().includes(repo)) return;
   die(`repo "${repo}" is not tracked: Ergon only works on the repos in github.repos (allowed: ${allowedRepos().join(', ')}). Add it to github.repos in ${settings.effective().paths.settingsFile} (a user override replaces the whole list, so list every repo)`, 3);
 }
+// Which model an agent runs on (settings: models.agents). `ergon model planner` or `ergon model ergon-planner`.
+const agentModel = (agent) => { const m = settings.effective().values.models; return { model: m.agents[agent] || m.default, agent }; };
+const agentName = (s) => String(s || '').replace(/^ergon-/, '');
 const skipCategories = () => settings.effective().values.local_stack.skip_categories;
 const sectionBody = (text, heading) => { const i = text.indexOf(heading); if (i < 0) return null; const rest = text.slice(i + heading.length); const j = rest.search(/\n##? /); return (j < 0 ? rest : rest.slice(0, j)).trim(); };
 // Plan: per repo `<repo>: REQUIRED` or `<repo>: NOT REQUIRED: <category>` (a bare `REQUIRED` line also counts for a single repo).
@@ -283,6 +286,18 @@ const COMMANDS = {
     event(key, `run created (profile=${profile}, gates=${wanted.join(',') || 'none'})`);
     console.log(runDir(key));
   },
+  // ergon model AGENT: the effective model alias for an agent. ergon models: every agent with its model, task and source.
+  model(pos) {
+    const names = Object.keys(settings.effective().values.models.agents), a = agentName(pos[0]);
+    if (!names.includes(a)) die(`unknown agent "${pos[0] || ''}" (one of ${names.join(', ')})`);
+    console.log(agentModel(a).model);
+  },
+  models() {
+    const e = settings.effective(), v = e.values.models, rows = Object.keys(v.agents).map((a) => [`ergon-${a}`, v.agents[a], v.tasks[a] || '', e.sources[`models.agents.${a}`] || 'default']);
+    const w = [0, 1, 2, 3].map((i) => Math.max(...[['agent', 'model', 'task', 'source'], ...rows].map((r) => r[i].length)));
+    for (const r of [['agent', 'model', 'task', 'source'], ...rows]) console.log(r.map((c, i) => c.padEnd(w[i])).join('  ').trimEnd());
+    console.log(`\ndefault (agents without an entry): ${v.default}`);
+  },
   path(pos) { load(pos[0]); console.log(runDir(pos[0])); },
   start(pos, opt) {
     const [key, name] = pos; const s = load(key);
@@ -308,10 +323,12 @@ const COMMANDS = {
       s.meta.tiers = s.meta.tiers || {};
       for (const t of tiers()) if (!s.meta.tiers[t]) s.meta.tiers[t] = { status: 'pending' };
     }
+    if (opt.model !== undefined && (opt.model === true || !settings.MODELS.includes(opt.model))) die(`--model must be one of ${settings.MODELS.join(', ')}`);
     const st = stageOf(s, name, opt.repo);
-    st.status = 'running'; st.attempts = (st.attempts || 0) + 1; st.started = now(); delete st.finished; delete st.note; delete st.progress;
+    st.status = 'running'; st.attempts = (st.attempts || 0) + 1; st.started = now(); delete st.finished; delete st.note; delete st.progress; delete st.model;
+    if (opt.model) st.model = opt.model;   // what actually ran, as the orchestrator reports it (see agent-models-from-settings)
     rollup(s, name); overall(s); save(s);
-    event(key, `${name}${opt.repo ? ':' + opt.repo : ''} started (attempt ${st.attempts})`);
+    event(key, `${name}${opt.repo ? ':' + opt.repo : ''} started (attempt ${st.attempts})${opt.model ? ` [model ${opt.model}]` : ''}`);
   },
   done(pos, opt) {
     const [key, name] = pos; const s = load(key);
