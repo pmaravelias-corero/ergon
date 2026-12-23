@@ -59,6 +59,10 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
   `JIRA_EMAIL`, `JIRA_API_TOKEN` in the environment of `ergon dashboard`. It tracks status changes, new comments, and
   summary/description edits since the first sync (baseline = first poll), and the dashboard and orchestrator flag stale requirements.
 
+## Configuration (user config)
+
+Per-machine settings and secrets live in `~/.ergon/config/` (`$ERGON_HOME/config`), created on demand with mode 0700; files in it are 0600 and written atomically (`lib/config.js` is the only code that touches it). It holds `github-token` (the optional token for the dashboard's Github tab) and `settings.json` (reserved for future options, empty for now). It is outside every run directory, so archiving never packs it, and nothing in it is ever committed, logged or sent to the browser. Not to be confused with the repo's own `config/profiles.json`, which is committed.
+
 ## Rules (`rules/`)
 
 Every standing rule is one file in `rules/` with a title, a one-line summary, the full description, a scope (the orchestrator, one or more agents, `all`, or `cli` for gates the CLI enforces), topics and an origin (`suite`, or `user <date>` for your own decisions). `ergon rules sync` writes the rules into `skills/ergon/SKILL.md` and `agents/*.md` between `<!-- rules:begin NAME -->` markers, so the agents still read plain files and the text lives in one place.
