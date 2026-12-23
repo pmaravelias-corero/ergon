@@ -95,3 +95,17 @@ test('local-stack skip categories come from settings', () => {
   assert.match(cli('done', 'CORE-9701', 'plan', '--artifact', '03-plan.md').stderr, /unknown skip category/);
   fs.rmSync(userFile, { force: true });
 });
+
+test('models: shipped choices validate, an invalid alias is reported and the default used, and the keys match agents/', () => {
+  const m = defaults.models;
+  assert.strictEqual(m.default, 'inherit');
+  assert.deepStrictEqual(m.agents, { analyst: 'sonnet', scout: 'sonnet', planner: 'opus', implementer: 'sonnet', tester: 'sonnet', 'pr-opener': 'haiku', 'pr-handler': 'sonnet' });
+  const files = fs.readdirSync(path.join(__dirname, '..', 'agents')).filter((f) => /^ergon-.*\.md$/.test(f)).map((f) => f.replace(/^ergon-|\.md$/g, '')).sort();
+  assert.deepStrictEqual(Object.keys(m.agents).sort(), files); assert.deepStrictEqual(Object.keys(m.tasks).sort(), files);
+  for (const v of Object.values(m.agents)) assert.ok(S.MODELS.includes(v));
+  const r = S.compute(defaults, { models: { default: 'gpt', agents: { planner: 'haiku', scout: 'turbo' } } });
+  assert.strictEqual(r.values.models.agents.planner, 'haiku'); assert.strictEqual(r.sources['models.agents.planner'], 'user');
+  assert.strictEqual(r.values.models.agents.scout, 'sonnet'); assert.strictEqual(r.values.models.default, 'inherit');
+  const by = Object.fromEntries(r.issues.map((i) => [i.path, i.problem]));
+  assert.match(by['models.agents.scout'], /must be one of inherit, fable, opus, sonnet, haiku/); assert.match(by['models.default'], /must be one of/);
+});
