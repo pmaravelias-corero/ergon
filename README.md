@@ -22,6 +22,8 @@ ergon archive KEY            # pack a finished run's files into archive.tar.gz (
 ergon unarchive KEY          # restore an archived run
 ergon open                 # start the dashboard if needed (detached) and open it in the browser
 ergon open KEY             # open the run's worktrees in VS Code (one window, one root per repo); --repo R, --editor CMD, --print
+ergon round KEY --note "why"   # start a second phase on a ticket: archive the round's artifacts, reset PRs, worktrees and stages from locate on
+ergon set KEY branch.REPO=NAME  # per-repo branch (branch=NAME stays the default)
 ergon push KEY REPO        # push a ticket branch: right credentials per remote, never forced, never the default branch, tested-SHA gate
 # Windows (WSL): install.sh creates an "Ergon" shortcut on the Desktop; double-click it to start the dashboard and open it
 /ergon CORE-1234    # in Claude Code; re-run the same command to resume

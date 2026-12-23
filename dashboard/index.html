@@ -209,6 +209,13 @@ function tierChips(s) {
     const tip = [x.sha && 'commit ' + String(x.sha).slice(0, 8), x.note, x.updated && ago(x.updated)].filter(Boolean).join(' | ');
     return `<span title="${esc(tip)}">${esc(n)} <span class="badge ${TIER_CLS[x.status] || 's-pending'}">${esc(x.status)}</span></span>`; }).join('');
 }
+// PRs of earlier rounds (second phases on the same ticket): history only.
+function earlierRounds(s) {
+  const rs = s.meta?.rounds || []; if (!rs.length) return '';
+  const row = (x, p, tag) => `<span>${esc(x.round)}: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.repo || tag)} #${esc(p.number)}</a> <span class="badge s-${p.state === 'merged' ? 'done' : p.state === 'closed' ? 'failed' : 'running'}">${esc(p.state)}</span>${x.note ? ' <span style="color:var(--mute)">' + esc(clip(x.note, 60)) + '</span>' : ''}</span>`;
+  const items = rs.flatMap(x => Object.entries(x.prs || {}).map(([repo, p]) => row(x, { ...p, repo }, repo)).concat((x.followups || []).map(f => row(x, f, f.repo))));
+  return items.length ? `<div class="meta"><span style="text-transform:uppercase;font-size:11px">Earlier rounds</span>${items.join('')}</div>` : '';
+}
 function jiraMeta(s) {
   const j = s.jira; if (!j) return '<span>Jira: not synced yet</span>';
   const age = (Date.now() - new Date(j.synced)) / 60000;
@@ -240,7 +247,8 @@ let view = 'home', allRuns = [];
 const KEYRE = /^[A-Z][A-Z0-9]+-\d+$/;
 const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : 'home', key: KEYRE.test(k || '') ? k : null }; };
 const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
-const openFollowups = (r) => (r.meta?.followups || []).filter(f => f.state === 'open');
+const allFollowups = (r) => (r.meta?.followups || []).concat(...(r.meta?.rounds || []).map(x => x.followups || []));
+const openFollowups = (r) => allFollowups(r).filter(f => f.state === 'open');
 // In progress = anything not finished, plus a finished run that still has an open follow-up PR.
 const inProgress = (r) => r.status !== 'done' || openFollowups(r).length > 0;
 function resetRunState() { art = null; lastDetail = null; lastAct = null; lastListSig = null; agentsHtml = ''; artCache = { name: null, text: '' }; curDetail = null; document.getElementById('detail').innerHTML = ''; }
@@ -419,13 +427,14 @@ function renderDetailInner(d) {
     const repoProg = Object.entries(st.by_repo||{}).filter(([,v])=>v.status==='running'&&v.progress).map(([r,v])=>`<div>${esc(r)}: <b>${esc(v.progress.msg)}</b> <span style="color:var(--mute)">${ago(v.progress.t)}</span></div>`).join('');
     return `<tr><td>${x}</td><td><span class="badge s-${st.status}">${st.status}</span></td><td>${st.attempts||0}</td><td>${esc(st.verdict||'')}${sub?'<br>'+sub:''}</td><td>${note}${repoProg}</td></tr>`; }).join('');
   const arts = d.artifacts.map(a => `<button class="${a===art?'on':''}" data-a="${esc(a)}">${esc(a)}</button>`).join('') + (d.artifacts.length ? `<button class="view" id="rawtog" title="Switch between rendered Markdown and the raw text">${artRaw ? 'Rendered' : 'Raw'}</button>` : '');
-  const canArchive = !s.archive && s.status === 'done' && !(s.meta.followups || []).some(f => f.state === 'open');
+  const canArchive = !s.archive && s.status === 'done' && !openFollowups(s).length;
   const archBanner = s.archive ? `<div class="panel archived"><div><b>${esc(archivedText(s.archive))}</b><div class="sub">Artifacts, events and notes are stored in archive.tar.gz (${esc(kb(s.archive.packed))} packed, ${esc(kb(s.archive.bytes))} unpacked, ${esc(s.archive.files)} items). The run cannot change until it is unarchived.</div></div></div>` : '';
   el.innerHTML = `${archBanner}${gates}
     <div class="panel hero">
-      <div class="head"><div class="name"><b>${esc(s.key)}</b>${esc(s.title)}</div><span><span class="badge s-${s.status}">${esc(s.status)}</span>${canArchive ? '<button class="arch" title="Pack this finished run\'s files into one archive" onclick="archiveAct(\'archive\')">Archive</button>' : ''}${s.archive ? '<button class="arch" title="Restore this run\'s files from the archive" onclick="archiveAct(\'unarchive\')">Unarchive</button>' : ''}</span></div>
+      <div class="head"><div class="name"><b>${esc(s.key)}</b>${s.meta.round > 1 ? `<span class="badge s-running" style="margin-right:6px">Round ${esc(s.meta.round)}</span>` : ''}${esc(s.title)}</div><span><span class="badge s-${s.status}">${esc(s.status)}</span>${canArchive ? '<button class="arch" title="Pack this finished run\'s files into one archive" onclick="archiveAct(\'archive\')">Archive</button>' : ''}${s.archive ? '<button class="arch" title="Restore this run\'s files from the archive" onclick="archiveAct(\'unarchive\')">Unarchive</button>' : ''}</span></div>
       <div class="meta">${jiraMeta(s)}</div>
-      <div class="meta">${tierChips(s)}<span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}${fups}</div>
+      <div class="meta">${tierChips(s)}<span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(Object.keys(s.meta.branches || {}).length ? Object.entries(s.meta.branches).map(([r, b]) => r + ': ' + b).join(', ') : (s.meta.branch || '-'))}</span>${prs}${fups}</div>
+      ${earlierRounds(s)}
       ${mismatch(s) ? `<div class="mismatch">${esc(mismatch(s))}</div>` : ''}
       ${pipe(s, true)}
     </div>
