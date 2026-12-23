@@ -24,7 +24,7 @@ else
   echo "[]"
 fi
 `, { mode: 0o755 });
-const env = (extra = {}) => ({ ...process.env, PATH: `${BINDIR}:${process.env.PATH}`, ERGON_HOME: HOME, ERGON_SSH_SETUP: 'true', ERGON_NOTIFY: 'log', ...extra });
+const env = (extra = {}) => ({ ...process.env, PATH: `${BINDIR}:${process.env.PATH}`, ERGON_HOME: HOME, ERGON_SETTINGS_FILE: path.join(HOME, 'no-settings.json'), ERGON_SSH_SETUP: 'true', ERGON_NOTIFY: 'log', ...extra });
 const ergon = (args, extra) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: env(extra) });
 const ok = (r) => assert.strictEqual(r.status, 0, r.stderr + r.stdout);
 const state = (k) => JSON.parse(ergon(['show', k]).stdout);

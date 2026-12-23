@@ -194,9 +194,17 @@
   .bar #gh-tokbtn { margin-right:2px; }
   /* configuration page: read-only view of the effective settings */
   .cf-strip { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:4px 12px; align-items:center; font-size:12px; margin-bottom:14px; }
-  .cf-two { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:14px; align-items:start; }
-  @media (max-width:900px) { .cf-two { grid-template-columns:1fr; } }
-  .cf-two .gh-p { margin-bottom:0; } .cf-two .cf-strip { margin-bottom:0; }
+  #configview .gh-p { margin-bottom:14px; }
+  .cf-files { display:grid; grid-template-columns:1fr 1fr; gap:0; } @media (max-width:900px) { .cf-files { grid-template-columns:1fr; } }
+  .cf-file { padding:12px 14px 4px; min-width:0; } .cf-file + .cf-file { border-left:1px solid var(--line); } @media (max-width:900px) { .cf-file + .cf-file { border-left:0; border-top:1px solid var(--line); } }
+  .cf-fh { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; font-size:13px; }
+  .cf-file code { font:12px ui-monospace,monospace; word-break:break-all; display:block; }
+  .cf-3 { table-layout:fixed; }
+  .cf-file .cf-note { padding:4px 0 10px; } .cf-file .cf-hint { margin:6px 0 12px; }
+  .cf-3 th { text-align:left; font-size:11px; font-weight:600; color:var(--mute); text-transform:uppercase; letter-spacing:.04em; padding:8px 14px 4px; }
+  .cf-3 th:nth-child(1), .cf-3 td.p { width:36%; } .cf-3 th:nth-child(2), .cf-3 td.d { width:32%; } .cf-3 th:nth-child(3), .cf-3 td.y { width:32%; }
+  .cf-3 tr.cf-over td { background:color-mix(in srgb, var(--accent, #58a6ff) 9%, transparent); } .cf-3 tr.cf-over td.y { font-weight:600; }
+  .cf-dash { color:var(--mute); font-size:11.5px; }
   .cf-note { padding:2px 14px 12px; color:var(--mute); font-size:11.5px; line-height:1.5; }
   .cf-hint { margin:4px 14px 12px; padding:6px 10px; border-left:3px solid var(--blocked); background:var(--bg); border-radius:0 6px 6px 0; color:var(--mute); font-size:11.5px; line-height:1.5; }
   .cf-hint code { font:11.5px ui-monospace,monospace; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:4px; padding:0 5px; word-break:normal; }
@@ -783,37 +791,29 @@ async function cfgPage(reload) {
   const el = document.getElementById('configview'); if (!el) return;
   if (reload) { await cfgLoad(); }
   const c = CFG, pth = c.paths || {}, issues = c.issues || [], sec = (c.secrets || {})['github-token'];
-  // Two columns: the shipped defaults on the left, the user's own settings on the right. Paths in the right card run base first (ascending).
-  const nGroups = Object.keys(c.values || {}).length, nSettings = Object.entries(c.values || {}).reduce((n, [g, o]) => n + cfLeaves(o, g).length, 0);
+  const dig = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
   const nUser = Object.values(c.sources || {}).filter(x => x === 'user').length;
-  const userRows = [
-    { k: 'ERGON_HOME', v: pth.ergonHome || '' },
-    { k: 'User config dir', v: pth.userConfigDir || '' },
-    { k: 'settings.json', v: pth.settingsFile || '' },
-    { k: 'Runs', v: pth.runsDir || '' },
-  ].sort((x, y) => (x.v < y.v ? -1 : x.v > y.v ? 1 : 0));
-  const settingsChip = `<span class="badge s-${pth.settingsExists ? 'running' : 'pending'}" title="${pth.settingsExists ? 'Overrides in this file are applied' : 'Optional. Create this file to override any default; Ergon never creates it for you'}">${pth.settingsExists ? 'in use' : 'not created yet'}</span>`;
-  const strip = `<div class="gh-p" style="margin-bottom:14px"><div class="gh-h"><b>Configuration</b><span class="r"><span class="badge s-${issues.length ? 'failed' : 'done'}" title="Problems found in settings.json">${issues.length} issue${issues.length === 1 ? '' : 's'}</span><button id="cf-reload">Reload</button></span></div></div>
-    <div class="cf-two">
-      <div class="gh-p"><div class="gh-h"><b>Default settings</b><span class="r"><span class="badge s-pending">read-only</span></span></div>
-        <div class="cf-strip" style="padding:10px 14px 4px"><span class="k">defaults.json</span><code>${esc(pth.defaultsFile || '')}</code><span></span></div>
-        <div class="cf-note">Shipped with Ergon in the repo. ${nSettings} settings in ${nGroups} groups; every value below starts here.</div></div>
-      <div class="gh-p"><div class="gh-h"><b>Your settings</b><span class="r">${settingsChip}</span></div>
-        <div class="cf-strip" style="padding:10px 14px 4px">${userRows.map(r => `<span class="k">${r.k}</span><code>${esc(r.v)}</code><span></span>`).join('')}</div>
+  const nAll = Object.keys(c.sources || {}).length;
+  // Header: the two files side by side, shipped defaults on the left, your own overrides on the right.
+  const strip = `<div class="gh-p" style="margin-bottom:14px"><div class="gh-h"><b>Configuration</b><span class="r"><span class="badge s-${issues.length ? 'failed' : 'done'}" title="Problems found in settings.json">${issues.length} issue${issues.length === 1 ? '' : 's'}</span><button id="cf-reload">Reload</button></span></div>
+    <div class="cf-files">
+      <div class="cf-file"><div class="cf-fh"><b>Defaults</b><span class="badge s-pending">shipped, read-only</span></div><code>${esc(pth.defaultsFile || '')}</code>
+        <div class="cf-note">${nAll} settings in ${Object.keys(c.values || {}).length} groups. Every value starts here.</div></div>
+      <div class="cf-file"><div class="cf-fh"><b>User overrides</b><span class="badge s-${pth.settingsExists ? 'running' : 'pending'}" title="${pth.settingsExists ? 'Overrides in this file are applied' : 'Optional. Create this file to override any default; Ergon never creates it for you'}">${pth.settingsExists ? 'in use' : 'not created yet'}</span></div><code>${esc(pth.settingsFile || '')}</code>
         ${pth.settingsExists
-          ? `<div class="cf-note">${nUser} setting${nUser === 1 ? '' : 's'} overridden by you; the rest are defaults.</div>`
-          : `<div class="cf-hint">Optional. To change a default, create <code>settings.json</code> with only the keys you want to override, for example <code>{ "github": { "cache_ttl_seconds": 30 } }</code>. Applies on the next reload of this tab, no restart needed.</div>`}</div>
-    </div>`;
+          ? `<div class="cf-note">${nUser} of ${nAll} settings overridden by you; the rest are defaults.</div>`
+          : `<div class="cf-hint">Optional, and not committed. Create it next to <code>defaults.json</code> with only the keys you want to override, for example <code>{ "github": { "cache_ttl_seconds": 30 } }</code>. Applies on the next reload, no restart needed.</div>`}</div>
+    </div></div>`;
   const groups = Object.entries(c.values || {}).map(([g, obj]) => {
-    const rows = cfLeaves(obj, g).map(([p, v]) => { const src = (c.sources || {})[p] || 'default';
-      return `<tr><td class="p"><code>${esc(p)}</code></td><td>${cfValue(p, v)}</td><td class="s"><span class="badge s-${src === 'user' ? 'running' : 'pending'}">${esc(src)}</span></td></tr>`; }).join('');
+    const rows = cfLeaves(obj, g).map(([p, v]) => { const isUser = ((c.sources || {})[p] || 'default') === 'user', dv = dig(c.defaults, p);
+      return `<tr${isUser ? ' class="cf-over"' : ''}><td class="p"><code>${esc(p)}</code></td><td class="d">${cfValue(p, dv === undefined ? v : dv)}</td><td class="y">${isUser ? cfValue(p, v) : '<span class="cf-dash">default</span>'}</td></tr>`; }).join('');
     const d = (c.descriptions || {})[g];
-    return `<div class="gh-p"><div class="gh-h"><b>${esc(g)}</b></div>${d ? `<div class="cf-help">${esc(d)}</div>` : ''}<table class="cf-tbl">${rows}</table></div>`;
+    return `<div class="gh-p"><div class="gh-h"><b>${esc(g)}</b></div>${d ? `<div class="cf-help">${esc(d)}</div>` : ''}<table class="cf-tbl cf-3"><thead><tr><th>Setting</th><th>Default</th><th>User override</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join('');
   const issuesCard = issues.length ? `<div class="gh-p" style="border-color:var(--failed)"><div class="gh-h"><b>Issues</b><span class="badge s-failed">${issues.length}</span></div><table class="cf-tbl">${issues.map(i => `<tr><td class="p"><code>${esc(i.path)}</code></td><td>${esc(i.problem)}</td></tr>`).join('')}</table></div>` : '';
   const secrets = `<div class="gh-p"><div class="gh-h"><b>Secrets</b></div><div class="cf-help">Names and whether they are set, never values. They live in the user config dir, not in settings.</div><table class="cf-tbl"><tr><td class="p"><code>github-token</code></td><td>${sec && sec.configured ? 'saved' : 'not saved'}</td><td class="s"><span class="badge s-${sec && sec.configured ? 'running' : 'pending'}">${sec && sec.source === 'saved' ? 'token' : 'gh login'}</span></td></tr></table><div class="cf-help" style="padding-bottom:8px">Active GitHub credential: ${sec && sec.source === 'saved' ? 'the token you saved' : 'the gh login on this machine'}. Change it with the Token button on the Github tab.</div></div>`;
-  el.innerHTML = strip + `<div class="cf-grid">${groups}${secrets}</div>` + (issuesCard ? `<div class="cf-gap"></div>${issuesCard}` : '') +
-    `<p class="none" style="margin-top:14px">Read-only. To override a setting, edit <code>${esc(pth.settingsFile || '~/.ergon/config/settings.json')}</code>: only the keys you set are overridden, and a change is picked up without a restart (press Reload). The shipped defaults are in <code>config/defaults.json</code>.</p>`;
+  el.innerHTML = strip + groups + secrets + (issuesCard ? `<div class="cf-gap"></div>${issuesCard}` : '') +
+    `<p class="none" style="margin-top:14px">Read-only. Edit <code>${esc(pth.settingsFile || 'config/settings.json')}</code> to override a setting: only the keys you set are overridden, and a change is picked up without a restart (press Reload). Secrets and runs live under <code>${esc(pth.ergonHome || '~/.ergon')}</code>.</p>`;
   document.getElementById('cf-reload').onclick = () => cfgPage(true);
 }
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand

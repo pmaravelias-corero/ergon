@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-set-'));
-process.env.ERGON_HOME = HOME;
+process.env.ERGON_HOME = HOME; process.env.ERGON_SETTINGS_FILE = path.join(HOME, 'config', 'settings.json');
 const S = require('../lib/settings');
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 const { defaults } = S.readDefaults();

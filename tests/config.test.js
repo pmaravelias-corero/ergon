@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-cfg-'));
-process.env.ERGON_HOME = HOME;
+process.env.ERGON_HOME = HOME; process.env.ERGON_SETTINGS_FILE = path.join(HOME, 'config', 'settings.json');
 const c = require('../lib/config');
 const mode = (p) => fs.statSync(p).mode & 0o777;
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
@@ -50,14 +50,17 @@ test('a legacy loose file in ERGON_HOME is moved into the user config once', () 
   fs.writeFileSync(old, 'stale'); c.adoptLegacySecret('legacy-one', old); assert.strictEqual(c.readSecret('legacy-one').trim(), 'legacy', 'an existing secret wins'); assert.ok(!fs.existsSync(old));
 });
 
-test('settings: round trip keeps unknown keys, tolerates absent or invalid JSON, mode 0600', () => {
-  const f = path.join(HOME, 'config', 'settings.json'); fs.rmSync(f, { force: true });
-  assert.deepStrictEqual(c.readSettings(), {});
-  assert.deepStrictEqual(c.writeSettings({ a: 1, future: { x: true } }), { a: 1, future: { x: true } }); assert.strictEqual(mode(f), 0o600);
-  assert.deepStrictEqual(c.writeSettings({ a: 2 }), { a: 2, future: { x: true } }); assert.deepStrictEqual(c.readSettings(), { a: 2, future: { x: true } });
-  fs.writeFileSync(f, '{not json'); assert.deepStrictEqual(c.readSettings(), {});
-  fs.writeFileSync(f, '[1,2]'); assert.deepStrictEqual(c.readSettings(), {});
-  assert.deepStrictEqual(c.writeSettings({ b: 1 }), { b: 1 });
+test('the user settings file is the repo config/settings.json (gitignored), overridable by ERGON_SETTINGS_FILE', () => {
+  const was = process.env.ERGON_SETTINGS_FILE; delete process.env.ERGON_SETTINGS_FILE;
+  try {
+    assert.strictEqual(c.settingsFile(), path.join(__dirname, '..', 'config', 'settings.json'));
+    assert.match(fs.readFileSync(path.join(__dirname, '..', '.gitignore'), 'utf8'), /^config\/settings\.json$/m);
+    const f = path.join(HOME, 'config', 'settings.json'); process.env.ERGON_SETTINGS_FILE = f; fs.rmSync(f, { force: true });
+    assert.strictEqual(c.settingsFile(), f); let d = c.readSettingsDetailed(); assert.strictEqual(d.exists, false); assert.deepStrictEqual(d.obj, {});
+    fs.writeFileSync(f, '{"a":1}'); d = c.readSettingsDetailed(); assert.strictEqual(d.exists, true); assert.deepStrictEqual(d.obj, { a: 1 });
+    fs.writeFileSync(f, '{not json'); assert.match(c.readSettingsDetailed().error, /invalid JSON/);
+    fs.writeFileSync(f, '[1,2]'); assert.match(c.readSettingsDetailed().error, /JSON object/);
+  } finally { if (was === undefined) delete process.env.ERGON_SETTINGS_FILE; else process.env.ERGON_SETTINGS_FILE = was; }
 });
 
 test('the config dir is not a run, is skipped by `ergon list`, and is outside every run directory', () => {

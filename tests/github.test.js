@@ -176,7 +176,7 @@ fi
 if [ "$1" = "api" ] && [ "$2" = "user" ]; then echo machineuser; else echo '{"items":[]}'; fi
 `, { mode: 0o755 });
   const port = 3954, base = `http://127.0.0.1:${port}`;
-  const env = { ...process.env, ERGON_HOME: home, PORT: String(port), PATH: `${bin}:${process.env.PATH}`, ERGON_PR_POLL_SEC: '0', ERGON_ARCHIVE_DAYS: '0' }; delete env.GH_TOKEN; delete env.GITHUB_TOKEN;
+  const env = { ...process.env, ERGON_HOME: home, ERGON_SETTINGS_FILE: path.join(home, 'config', 'settings.json'), PORT: String(port), PATH: `${bin}:${process.env.PATH}`, ERGON_PR_POLL_SEC: '0', ERGON_ARCHIVE_DAYS: '0' }; delete env.GH_TOKEN; delete env.GITHUB_TOKEN;
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'dashboard', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = ''; child.stdout.on('data', (d) => { logs += d; }); child.stderr.on('data', (d) => { logs += d; });
   try {
@@ -258,10 +258,10 @@ test('GET /api/config returns values, sources, issues and paths, follows edits l
   await withServer(async ({ home, base, call }) => {
     const get = async () => { const r = await fetch(base + '/api/config'); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text) }; };
     let r = await get(); assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(Object.keys(r.json).sort(), ['descriptions', 'issues', 'paths', 'secrets', 'sources', 'values']);
+    assert.deepStrictEqual(Object.keys(r.json).sort(), ['defaults', 'descriptions', 'issues', 'paths', 'secrets', 'sources', 'values']);
     assert.strictEqual(r.json.values.github.cache_ttl_seconds, 60); assert.strictEqual(r.json.sources['github.cache_ttl_seconds'], 'default');
     assert.deepStrictEqual(r.json.paths, { ergonHome: home, userConfigDir: path.join(home, 'config'), settingsFile: path.join(home, 'config', 'settings.json'), settingsExists: false, defaultsFile: path.join(__dirname, '..', 'config', 'defaults.json'), runsDir: path.join(home, 'runs') });
-    assert.deepStrictEqual(r.json.secrets, { 'github-token': { configured: false, source: 'gh' } });
+    assert.deepStrictEqual(r.json.secrets, { 'github-token': { configured: false, source: 'gh' } }); assert.strictEqual(r.json.defaults.github.cache_ttl_seconds, 60, 'the payload carries the shipped defaults');
     await call('POST', { token: FAKE });
     fs.writeFileSync(path.join(home, 'config', 'settings.json'), JSON.stringify({ github: { cache_ttl_seconds: 7 }, mystery: 1, token: FAKE }));
     r = await get();
