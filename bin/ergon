@@ -170,10 +170,13 @@ function archiveRun(key, reason, days, dry, sweep) {
   return { done: true, bytes: packed };
 }
 function prSnap(key) {
-  const s = load(key); const out = { repos: {}, all_merged: true, any_closed: false, new_feedback: [], failed_checks: [] };
-  const prs = Object.entries(s.meta.prs);
-  if (!prs.length) die('no PRs recorded');
-  for (const [repo, p] of prs) {
+  const s = load(key); const out = { repos: {}, all_merged: true, any_closed: false, new_feedback: [], failed_checks: [], followup_states: [] };
+  const fb = require('../lib/feedback');
+  // Main PRs, then follow-up PRs that are still open (recorded merged or closed ones are settled and not polled).
+  const targets = Object.entries(s.meta.prs).map(([repo, p]) => ({ ref: repo, repo, p, followup: false }))
+    .concat((s.meta.followups || []).filter((f) => f.state === 'open' && f.host === 'github' && f.slug).map((f) => ({ ref: `${f.repo}#${f.number}`, repo: f.repo, p: f, followup: true })));
+  if (!targets.length) die('no PRs recorded');
+  for (const { ref, repo, p, followup } of targets) {
     if (p.host !== 'github') die(`watch-pr: host "${p.host}" not supported yet (repo ${repo}); see config/profiles.json`);
     const j = JSON.parse(ghRetry(['pr', 'view', String(p.number), '-R', p.slug, '--json', 'state,mergedAt,reviewDecision,statusCheckRollup,reviews,comments']));
     const rc = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/comments`, '--paginate']) || '[]');
@@ -181,16 +184,30 @@ function prSnap(key) {
     // later ones were deduped away), so read issue comments from the REST API, which always has one.
     const ic = JSON.parse(ghRetry(['api', `repos/${p.slug}/issues/${p.number}/comments`, '--paginate']) || '[]');
     const rvs = JSON.parse(ghRetry(['api', `repos/${p.slug}/pulls/${p.number}/reviews`, '--paginate']) || '[]'); // same missing-id problem as comments
-    const ids = require('../lib/feedback').feedbackIds({ ic, rvs, rc });
-    out.repos[repo] = { state: j.state, decision: j.reviewDecision, ids };
+    const ids = fb.feedbackIds({ ic, rvs, rc });
+    const tag = followup ? { pr: p.number, followup: true } : { pr: p.number };
+    out.repos[ref] = { state: j.state, decision: j.reviewDecision, ids, repo, ...tag };
+    if (followup && j.state !== 'OPEN') out.followup_states.push({ repo, number: p.number, state: j.state === 'MERGED' ? 'merged' : 'closed' });
     if (j.state !== 'MERGED') out.all_merged = false;
     if (j.state === 'CLOSED') out.any_closed = true;
-    const unseen = ids.filter((i) => !require('../lib/feedback').isSeen(i, p.seen || []));
-    if (unseen.length) out.new_feedback.push({ repo, ids: unseen });
+    const unseen = ids.filter((i) => !fb.isSeen(i, p.seen || []));
+    if (unseen.length) out.new_feedback.push({ repo, ids: unseen, ref, ...tag });
     const bad = (j.statusCheckRollup || []).filter((c) => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ERROR'].includes(c.conclusion || c.state));
-    if (bad.length) out.failed_checks.push({ repo, checks: bad.map((c) => c.name || c.context) });
+    if (bad.length) out.failed_checks.push({ repo, checks: bad.map((c) => c.name || c.context), ref, ...tag });
   }
   return out;
+}
+// Record the state a follow-up PR was seen in (merged or closed), so it is reported once and no longer polled.
+function recordFollowupStates(key, o) {
+  if (!o.followup_states || !o.followup_states.length) return;
+  withLock(runDir(key), () => {
+    const f = load(key);
+    for (const x of o.followup_states) {
+      const e = (f.meta.followups || []).find((y) => y.repo === x.repo && y.number === x.number);
+      if (e && e.state === 'open') { e.state = x.state; event(key, `Follow-up ${x.repo} #${x.number} is now ${x.state}`); }
+    }
+    save(f);
+  });
 }
 
 // The state change for "every PR merged": the one place that records it. It also closes the feedback stage, which
@@ -222,9 +239,9 @@ function prReason(o) {
 }
 const dashUrl = (key) => `http://localhost:${process.env.PORT || 3040}/#/runs/${key}`;
 function toastFor(key, reason, o) {
-  const repos = (list) => list.map((x) => x.repo).join(', ');
-  const approved = o.new_feedback.length && o.new_feedback.every((x) => o.repos?.[x.repo]?.decision === 'APPROVED');
-  const msg = { merged: 'All PRs merged', closed_unmerged: 'A PR was closed without merging',
+  const repos = (list) => list.map((x) => x.followup ? `${x.repo} #${x.pr}` : x.repo).join(', ');
+  const approved = o.new_feedback.length && o.new_feedback.every((x) => o.repos?.[x.ref || x.repo]?.decision === 'APPROVED');
+  const msg = { merged: 'All PRs merged', followup_merged: 'A follow-up PR merged', closed_unmerged: 'A PR was closed without merging',
     new_feedback: approved ? `Approved: ${repos(o.new_feedback)}` : `New review activity: ${repos(o.new_feedback)}`,
     checks_failed: `Checks failing: ${repos(o.failed_checks)}` }[reason];
   return msg ? require('../lib/notify').notify(`Ergon: ${key}`, msg, dashUrl(key)) : Promise.resolve();
@@ -438,12 +455,14 @@ const COMMANDS = {
       const list = (s.meta.followups = s.meta.followups || []);
       if (list.some((x) => x.repo === repo && x.number === n)) die(`follow-up ${repo} #${n} is already recorded on ${key}`);
       list.push({ repo, url, number: n, host: m && m[1] === 'github.com' ? 'github' : 'unknown', slug: m ? m[2] : null, state: 'open', note: typeof opt.note === 'string' ? opt.note : '', opened: now() });
+      s.meta.merged = false;   // a new open PR means the run is not fully merged any more
       save(s); event(key, `Follow-up PR opened for ${repo}: ${url}${opt.note ? ' (' + opt.note + ')' : ''}`);
       return;
     }
     const dir = s.meta.worktrees[repo];
     const g = dir ? gitSlug(dir) : { host: 'unknown', slug: null };
     s.meta.prs[repo] = { url, number: Number(number), host: g.host, slug: g.slug, state: 'open', seen: [] };
+    s.meta.merged = false;   // a second phase on the same ticket: watch the run as open again
     save(s); event(key, `PR opened for ${repo}: ${url}`);
   },
   // ergon push KEY REPO [--allow-untested "reason"]
@@ -502,7 +521,7 @@ const COMMANDS = {
     const snap = () => prSnap(key);
     if (opt.ack) { // mark everything currently on the PRs as handled
       const o = snap();
-      withLock(runDir(key), () => { const s = load(key); for (const [repo, v] of Object.entries(o.repos)) s.meta.prs[repo].seen = v.ids; save(s); });
+      withLock(runDir(key), () => { const s = load(key); for (const v of Object.values(o.repos)) { const e = v.followup ? (s.meta.followups || []).find((y) => y.repo === v.repo && y.number === v.pr) : s.meta.prs[v.repo]; if (e) e.seen = v.ids; } save(s); });
       console.log('acknowledged'); return;
     }
     (async () => {
@@ -521,6 +540,7 @@ const COMMANDS = {
         }
         const reason = prReason(o);
         if (reason === 'merged') recordMerged(key);
+        recordFollowupStates(key, o);
         if (reason) { await toastFor(key, reason, o); console.log(JSON.stringify({ reason, ...o, repos: undefined })); process.exit(0); }
         if (Date.now() - t0 > max) { console.log('{"reason":"timeout"}'); process.exit(0); }
         await sleep(iv);
@@ -539,10 +559,14 @@ const COMMANDS = {
       for (const k of fs.existsSync(RUNS) ? fs.readdirSync(RUNS) : []) {
         if (!/^[A-Z][A-Z0-9]+-\d+$/.test(k)) continue;
         let s; try { s = JSON.parse(fs.readFileSync(statePath(k), 'utf8')); } catch { continue; }
-        const prs = Object.values(s.meta?.prs || {});
-        if (s.archive || s.status === 'done' || !prs.length || !prs.every((p) => p.host === 'github')) continue;
-        if (s.meta.merged && !(s.stages.resolve && s.stages.resolve.status === 'pending')) continue; // resolve already started
-        out.push({ key: k, mergedUnresolved: !!s.meta.merged });
+        const prs = Object.values(s.meta?.prs || {}), fus = (s.meta?.followups || []).filter((f) => f.state === 'open' && f.host === 'github' && f.slug);
+        if (s.archive || !prs.length || !prs.every((p) => p.host === 'github')) continue;
+        if (s.status === 'done' && !fus.length) continue;
+        const resolveStarted = !(s.stages.resolve && s.stages.resolve.status === 'pending');
+        if (s.meta.merged && resolveStarted && !fus.length) continue; // resolve already started
+        // Merged and unresolved only while no recorded PR (main or follow-up) is open; a new PR puts the run back under watch.
+        const anyOpen = fus.length > 0 || prs.some((p) => p.state === 'open');
+        out.push({ key: k, mergedUnresolved: !!s.meta.merged && !resolveStarted && !anyOpen, resolveStarted });
       }
       return out;
     };
@@ -555,13 +579,14 @@ const COMMANDS = {
         const runs = open();
         if (!runs.length) { console.log('{"reason":"nothing_to_watch"}'); process.exit(0); }
         const events = [];
-        for (const { key, mergedUnresolved } of runs) {
+        for (const { key, mergedUnresolved, resolveStarted } of runs) {
           beat(key);
           if (mergedUnresolved) { events.push({ key, reason: 'merged' }); continue; }
           let o; try { o = prSnap(key); } catch { continue; } // GitHub hiccup: try again next round
-          const reason = prReason(o);
+          let reason = prReason(o);
           if (!reason) continue;
-          if (reason === 'merged') recordMerged(key);
+          if (reason === 'merged') { recordMerged(key); if (resolveStarted) reason = 'followup_merged'; }   // resolve already ran: only a follow-up changed
+          recordFollowupStates(key, o);
           events.push({ key, reason, ...o, repos: undefined });
           await toastFor(key, reason, o);
         }
