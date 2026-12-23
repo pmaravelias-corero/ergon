@@ -216,15 +216,24 @@
   .cf-chip { display:inline-block; font:11px ui-monospace,monospace; border:1px solid var(--line); border-radius:99px; padding:0 8px; margin:0 4px 4px 0; }
   .cf-unit { color:var(--mute); font-size:11px; margin-left:3px; }
   .cf-gap { height:14px; }
+  /* projects page: status of the tracked clones */
+  .pj-tbl { width:100%; border-collapse:collapse; font-size:13px; } .pj-tbl th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600; padding:8px 12px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .pj-tbl td { padding:8px 12px; border-top:1px solid var(--line); vertical-align:top; } .pj-tbl tr:first-child td { border-top:0; } .pj-tbl tr.nc td { color:var(--mute); }
+  .pj-tbl .name { font:600 13px ui-monospace,monospace; } .pj-tbl .sub { font-size:11px; color:var(--mute); margin-top:2px; }
+  .pj-tbl .sbj { max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .pj-wrap { overflow-x:auto; }
+  .pj-c { display:inline-block; font-size:11px; border:1px solid var(--line); border-radius:99px; padding:0 8px; margin:0 4px 2px 0; white-space:nowrap; color:var(--mute); }
+  .pj-c.warn { color:var(--blocked); border-color:var(--blocked); } .pj-c.bad { color:var(--failed); border-color:var(--failed); } .pj-c.ok { color:var(--done); border-color:var(--done); }
+  .pj-c a { color:inherit; text-decoration:none; } .pj-c a:hover { text-decoration:underline; }
   .gh-g { background:none; border:0; border-radius:0; margin:0; border-bottom:1px solid var(--line); } .gh-g:last-child { border-bottom:0; } .gh-g .rl-gb { padding:0; }
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a><a id="nav-github" href="#/github">Github</a><a id="nav-config" href="#/config">Configuration</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a><a id="nav-github" href="#/github">Github</a><a id="nav-projects" href="#/projects">Projects</a><a id="nav-config" href="#/config">Configuration</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
 <main>
   <section id="home" class="home"></section>
   <section id="rulesview" hidden></section>
   <section id="githubview" hidden></section>
+  <section id="projectsview" hidden></section>
   <section id="configview" hidden></section>
   <section id="runsview" hidden>
     <div id="list" class="bar"></div>
@@ -302,7 +311,7 @@ function pipe(s, labels) {
 // ---- routing: #/ is Home, #/runs[/KEY] is the run view
 let view = 'home', allRuns = [];
 const KEYRE = /^[A-Z][A-Z0-9]+-\d+$/;
-const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : v === 'github' ? 'github' : v === 'config' ? 'config' : 'home', key: KEYRE.test(k || '') ? k : null }; };
+const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : v === 'github' ? 'github' : v === 'config' ? 'config' : v === 'projects' ? 'projects' : 'home', key: KEYRE.test(k || '') ? k : null }; };
 const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
 const allFollowups = (r) => (r.meta?.followups || []).concat(...(r.meta?.rounds || []).map(x => x.followups || []));
 const openFollowups = (r) => allFollowups(r).filter(f => f.state === 'open');
@@ -312,9 +321,9 @@ function resetRunState() { art = null; lastDetail = null; lastAct = null; lastLi
 function applyRoute() {
   const r = route(); view = r.view;
   if (view === 'runs') { if (r.key !== sel) { sel = r.key; resetRunState(); } } else { sel = null; curDetail = null; lastHome = null; }
-  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules'; document.getElementById('githubview').hidden = view !== 'github'; document.getElementById('configview').hidden = view !== 'config';
-  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : ''; document.getElementById('nav-github').className = view === 'github' ? 'on' : ''; document.getElementById('nav-config').className = view === 'config' ? 'on' : '';
-  ghEnter(); if (view === 'config') cfgPage(true);
+  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules'; document.getElementById('githubview').hidden = view !== 'github'; document.getElementById('configview').hidden = view !== 'config'; document.getElementById('projectsview').hidden = view !== 'projects';
+  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : ''; document.getElementById('nav-github').className = view === 'github' ? 'on' : ''; document.getElementById('nav-config').className = view === 'config' ? 'on' : ''; document.getElementById('nav-projects').className = view === 'projects' ? 'on' : '';
+  ghEnter(); pjEnter(); if (view === 'config') cfgPage(true);
   setStamp(); refresh();
 }
 
@@ -370,7 +379,7 @@ const START = `
       <tr><td><code>ergon pr KEY REPO URL N --followup</code></td><td>record a follow-up PR on a run, even a finished one</td></tr>
       <tr><td><code>ergon followups KEY --refresh</code></td><td>update follow-up PR states from GitHub</td></tr>
     </table>
-    <p style="margin-top:12px">Pages: <b>Home</b> (this page, what needs you), <b>Runs</b> (full detail of one run, with History for finished ones), <b>Rules</b> and <b>Github</b> (your PRs to review, your open PRs and Dependabot bumps, read-only through your <code>gh</code> login).</p>
+    <p style="margin-top:12px">Pages: <b>Home</b> (this page, what needs you), <b>Runs</b> (full detail of one run, with History for finished ones), <b>Rules</b>, <b>Projects</b> (the tracked clones: branch, changes, behind or ahead, last fetch, read-only plus a fetch), <b>Configuration</b> and <b>Github</b> (your PRs to review, your open PRs and Dependabot bumps, read-only through your <code>gh</code> login).</p>
   </div>
 </div>`;
 let lastHome = null;
@@ -583,7 +592,7 @@ async function gate(name, decision) {
 async function refresh() {
   try {
     const runs = await get('/api/runs'); allRuns = runs;
-    if (view === 'github' || view === 'config') { setStamp(); return; }   // GitHub is fetched on entry, on Refresh and every 5 minutes, never from this poll
+    if (view === 'github' || view === 'config' || view === 'projects') { setStamp(); return; }   // GitHub is fetched on entry, on Refresh and every 5 minutes, never from this poll
     if (view === 'rules') { if (!rulesData) await loadRules(); setStamp(); return; }
     if (view === 'home') { await renderHome(runs); setStamp(); return; }
     if (!sel) {
@@ -815,6 +824,66 @@ async function cfgPage(reload) {
   el.innerHTML = strip + groups + secrets + (issuesCard ? `<div class="cf-gap"></div>${issuesCard}` : '') +
     `<p class="none" style="margin-top:14px">Read-only. Edit <code>${esc(pth.settingsFile || 'config/settings.json')}</code> to override a setting: only the keys you set are overridden, and a change is picked up without a restart (press Reload). Secrets and runs live under <code>${esc(pth.ergonHome || '~/.ergon')}</code>.</p>`;
   document.getElementById('cf-reload').onclick = () => cfgPage(true);
+}
+// ---- projects page: read-only status of the clones of github.repos (GET /api/projects); "Fetch all" only updates remote-tracking refs
+let pj = { data: null, err: null, loading: false, fetching: false, results: {}, timer: null };
+function pjEnter() {
+  if (view !== 'projects') { clearInterval(pj.timer); pj.timer = null; return; }
+  if (!pj.timer) pj.timer = setInterval(() => pjLoad(false), 5 * 60 * 1000);
+  pjLoad(false);
+}
+async function pjLoad(force) {
+  if (pj.loading) return;
+  pj.loading = true; pj.err = null; renderProjects();
+  try { const r = await fetch('/api/projects' + (force ? '?refresh=1' : '')); const j = await r.json().catch(() => ({})); if (r.ok) pj.data = j; else { pj.err = j.error || ('HTTP ' + r.status); } }
+  catch { pj.err = 'Could not reach the dashboard server'; }
+  pj.loading = false; renderProjects();
+}
+async function pjFetchAll() {
+  if (pj.fetching) return;
+  pj.fetching = true; renderProjects();
+  try { const r = await fetch('/api/projects/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); const j = await r.json().catch(() => ({}));
+    pj.results = r.ok ? Object.fromEntries((j.results || []).map(x => [x.repo, x])) : {}; if (!r.ok) pj.err = j.error || ('HTTP ' + r.status); }
+  catch { pj.err = 'Could not reach the dashboard server'; }
+  pj.fetching = false; await pjLoad(true);
+}
+const pjAge = (iso) => { if (!iso) return null; const h = (Date.now() - new Date(iso)) / 3600000; return h < 1 ? Math.max(1, Math.round(h * 60)) + 'm ago' : h < 48 ? Math.round(h) + 'h ago' : Math.round(h / 24) + 'd ago'; };
+const pjChip = (txt, cls, tip) => `<span class="pj-c ${cls || ''}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(txt)}</span>`;
+function pjRow(r) {
+  if (!r.cloned) return `<tr class="nc"><td><div class="name">${esc(r.name)}</div></td><td colspan="7">${r.error ? esc(r.error) : 'not cloned'}${r.note ? ' (' + esc(r.note) + ')' : ''}${r.cloneUrl ? ` <span class="sub" style="display:inline">${esc(r.cloneUrl)}</span>` : ''}</td></tr>`;
+  const stale = (CFG.values.projects || {}).stale_fetch_hours || 24, f = pj.results[r.name];
+  const off = r.branch !== r.defaultBranch, d = r.dirty;
+  const sync = [r.behind > 0 ? pjChip(`behind ${r.behind}`, 'warn', `${r.behind} commit(s) on origin/${r.defaultBranch} that this checkout does not have`) : '', r.ahead > 0 ? pjChip(`ahead ${r.ahead}`, '', `${r.ahead} local commit(s) not on origin/${r.defaultBranch}`) : '',
+    r.upstream && (r.upstream.behind > 0 || r.upstream.ahead > 0) ? pjChip(`${r.upstream.name}: ${r.upstream.behind ? '-' + r.upstream.behind : ''}${r.upstream.ahead ? '+' + r.upstream.ahead : ''}`, '', 'against the branch upstream') : ''].join('') || pjChip(r.behind === null ? 'unknown' : 'in sync', r.behind === null ? '' : 'ok', `against origin/${r.defaultBranch}`);
+  const hours = r.lastFetch ? (Date.now() - new Date(r.lastFetch)) / 3600000 : Infinity;
+  const fchip = f ? (f.ok ? pjChip('fetched', 'ok') : pjChip(f.error, 'bad', f.error)) : '';
+  const wts = (r.worktrees || []).map(w => w.key ? `<span class="pj-c" title="${esc(w.path)}"><a href="#/runs/${esc(w.key)}">${esc(w.key)}</a></span>` : pjChip('worktree', '', w.path)).join('');
+  return `<tr><td><div class="name">${esc(r.name)}</div></td>
+    <td>${pjChip(r.branch || '?', off ? 'warn' : '', off ? `not on the default branch (${r.defaultBranch})` : 'on the default branch')}</td>
+    <td>${d && d.total ? pjChip(`${d.total} changed`, 'warn', `${d.staged} staged, ${d.unstaged} unstaged, ${d.untracked} untracked`) : pjChip('clean', 'ok')}</td>
+    <td>${sync}</td>
+    <td>${pjChip(`${r.mergedLocal ?? '?'} merged`, '', 'local branches already merged into origin/' + r.defaultBranch + ' (safe to delete)')}${pjChip(`${r.goneLocal ?? '?'} gone`, '', 'local branches whose remote branch is gone')}</td>
+    <td>${r.lastFetch ? pjChip(pjAge(r.lastFetch), hours > stale ? 'warn' : '', (hours > stale ? 'older than ' + stale + 'h: ' : '') + r.lastFetch) : pjChip('never', 'warn')}${fchip}</td>
+    <td><div class="sbj" title="${esc(r.lastCommit ? r.lastCommit.subject : '')}">${r.lastCommit ? esc(r.lastCommit.subject) : ''}</div><div class="sub">${r.lastCommit ? esc(r.lastCommit.sha + ' ' + r.lastCommit.relative) : ''}</div></td>
+    <td>${wts}</td></tr>`;
+}
+function pjAttention(r) {
+  if (!r.cloned) return 0;
+  const stale = (CFG.values.projects || {}).stale_fetch_hours || 24, h = r.lastFetch ? (Date.now() - new Date(r.lastFetch)) / 3600000 : Infinity;
+  return (r.branch !== r.defaultBranch || (r.dirty && r.dirty.total) || r.behind > 0 || h > stale) ? 1 : 0;
+}
+function renderProjects() {
+  const el = document.getElementById('projectsview'); if (!el) return;
+  const d = pj.data, att = d ? d.repos.filter(pjAttention).length : 0, bad = d ? Object.values(pj.results).filter(x => !x.ok).length : 0;
+  const head = `<div class="bar"><span><b>Projects</b> <span style="color:var(--mute);font-size:12px">${d ? 'root: ' + esc(d.root) : 'tracked clones'}</span></span>
+    ${d ? `<span class="badge s-${att ? 'blocked' : 'done'}" title="Repos that are off the default branch, have changes, are behind origin or have a stale fetch">${att} need${att === 1 ? 's' : ''} attention</span>` : ''}${bad ? `<span class="badge s-failed">${bad} fetch error${bad > 1 ? 's' : ''}</span>` : ''}
+    <span style="margin-left:auto"></span><button id="pj-fetch"${pj.fetching || pj.loading ? ' disabled' : ''} title="git fetch --prune origin in every cloned tracked repo; never touches your working tree">${pj.fetching ? '<span class="gh-spin" style="display:inline-block;width:10px;height:10px;margin:0 6px 0 0;vertical-align:-1px"></span>Fetching\u2026' : 'Fetch all'}</button><button id="pj-refresh"${pj.loading || pj.fetching ? ' disabled' : ''}>${pj.loading ? 'Loading\u2026' : 'Refresh'}</button></div>`;
+  let body;
+  if (pj.err && !d) body = `<div class="gh-p"><div class="gh-state err">${esc(pj.err)}</div></div>`;
+  else if (!d) body = '<div class="gh-p"><div class="gh-state"><div class="gh-spin"></div>Reading the clones\u2026</div></div>';
+  else body = (pj.err ? `<div class="mismatch">${esc(pj.err)}</div>` : '') + `<div class="gh-p pj-wrap"><table class="pj-tbl"><thead><tr><th>Repo</th><th>Branch</th><th>Changes</th><th>vs origin</th><th>Local branches</th><th>Last fetch</th><th>Last commit</th><th>Ergon runs</th></tr></thead><tbody>${d.repos.map(pjRow).join('')}</tbody></table></div>`;
+  el.innerHTML = head + body + `<p class="none" style="margin-top:12px">Tracks <code>github.repos</code> from the settings. Ergon only works on these repos. Fetch all only updates remote-tracking refs. For a hard reset to main use the core-sync-projects shell script.</p>`;
+  document.getElementById('pj-refresh').onclick = () => pjLoad(true); document.getElementById('pj-fetch').onclick = pjFetchAll;
 }
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };
