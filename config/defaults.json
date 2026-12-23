@@ -1,0 +1,35 @@
+{
+  "_descriptions": {
+    "github": "The Github tab: which repos Dependabot is read from, thresholds, cache and refresh timing, and which sections show. Search queries stay in lib/github.js.",
+    "verify": "The verify stage: the deployment tiers `ergon tier` tracks and `ergon done verify` requires to be verified or not-applicable.",
+    "local_stack": "The categories a plan may use to say the local stack is NOT REQUIRED.",
+    "dashboard": "How often the dashboard page polls and re-renders. Live updates themselves arrive over server-sent events."
+  },
+  "github": {
+    "org": "corero-eng",
+    "repos": ["corelet-ta", "corelet-ztac", "corelet-auth-mgmt", "corelet-user-settings", "corelet-tenant-provisioning", "corelet-audit-log-viewer", "corelet-shell"],
+    "dependabot_badge_threshold": 5,
+    "age_amber_days": 7,
+    "age_red_days": 14,
+    "cache_ttl_seconds": 60,
+    "check_concurrency": 6,
+    "auto_refresh_minutes": 5,
+    "per_page": { "search": 30, "pulls": 50, "check_runs": 100 },
+    "sections": {
+      "to_review": { "enabled": true, "title": "PRs to review" },
+      "reviewed": { "enabled": true, "title": "Already reviewed, still open" },
+      "my_prs": { "enabled": true, "title": "My open PRs" },
+      "dependabot": { "enabled": true, "title": "Dependabot" }
+    }
+  },
+  "verify": {
+    "tiers": ["dev-tier", "stage"]
+  },
+  "local_stack": {
+    "skip_categories": ["docs-only", "ci-config-only", "no-runtime-change", "needs-prod-only-infra"]
+  },
+  "dashboard": {
+    "poll_seconds": 15,
+    "render_tick_seconds": 30
+  }
+}
