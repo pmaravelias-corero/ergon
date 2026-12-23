@@ -248,8 +248,8 @@ test('settings feed the repo list, page sizes, TTL, concurrency and section swit
   const n = calls.length; t = 4999; await c.get(); assert.strictEqual(calls.length, n); t = 5001; await c.get(); assert.ok(calls.length > n);   // the 5 second TTL applies
 });
 
-test('the default settings reproduce the old constants: 7 repos, 60 second TTL, concurrency 6, all four sections', async () => {
-  const cfg = cfgWith({}); assert.strictEqual(cfg.repos.length, 7); assert.deepStrictEqual(g.pullsArgs('x').slice(-2), ['-f', 'per_page=50']);
+test('the default settings reproduce the old constants: 8 repos (7 corelets plus corelet-alerts), 60 second TTL, concurrency 6, all four sections', async () => {
+  const cfg = cfgWith({}); assert.strictEqual(cfg.repos.length, 8); assert.deepStrictEqual(g.pullsArgs('x').slice(-2), ['-f', 'per_page=50']);
   const { gh } = fakeGh(); const p = await g.createClient({ gh }).get();
   assert.deepStrictEqual(Object.keys(p.sections).sort(), ['dependabot', 'mine', 'review']);
 });

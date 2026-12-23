@@ -21,7 +21,7 @@ test('the shipped defaults validate against their own schema and carry exactly t
   assert.deepStrictEqual(r.values, defaults);
   assert.deepStrictEqual(defaults.verify.tiers, ['dev-tier', 'stage']);
   assert.deepStrictEqual([defaults.github.dependabot_badge_threshold, defaults.github.age_amber_days, defaults.github.age_red_days, defaults.github.cache_ttl_seconds, defaults.github.check_concurrency, defaults.github.auto_refresh_minutes], [5, 7, 14, 60, 6, 5]);
-  assert.strictEqual(defaults.github.repos.length, 7); assert.deepStrictEqual(defaults.local_stack.skip_categories, ['docs-only', 'ci-config-only', 'no-runtime-change', 'needs-prod-only-infra']);
+  assert.strictEqual(defaults.github.repos.length, 8); assert.ok(defaults.github.repos.includes('corelet-alerts')); assert.deepStrictEqual(defaults.projects, { root: '~/Projects', fetch_concurrency: 3, stale_fetch_hours: 24 }); assert.deepStrictEqual(defaults.local_stack.skip_categories, ['docs-only', 'ci-config-only', 'no-runtime-change', 'needs-prod-only-infra']);
   assert.deepStrictEqual([defaults.dashboard.poll_seconds, defaults.dashboard.render_tick_seconds], [15, 30]);
 });
 

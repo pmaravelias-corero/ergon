@@ -1,13 +1,14 @@
 {
   "_descriptions": {
-    "github": "The Github tab: which repos Dependabot is read from, thresholds, cache and refresh timing, and which sections show. Search queries stay in lib/github.js.",
+    "github": "The Github tab and the repos Ergon may work on: `repos` is both the Dependabot scope and the only set of repos Ergon will set up, branch, test, push or open PRs for (a user override replaces the whole list, so list every repo). Also thresholds, cache and refresh timing, and which sections show. Search queries stay in lib/github.js.",
     "verify": "The verify stage: the deployment tiers `ergon tier` tracks and `ergon done verify` requires to be verified or not-applicable.",
     "local_stack": "The categories a plan may use to say the local stack is NOT REQUIRED.",
+    "projects": "The Projects tab: where the clones of the github.repos live (read-only status plus a fetch, never a reset) and when a repo counts as stale.",
     "dashboard": "How often the dashboard page polls and re-renders. Live updates themselves arrive over server-sent events."
   },
   "github": {
     "org": "corero-eng",
-    "repos": ["corelet-ta", "corelet-ztac", "corelet-auth-mgmt", "corelet-user-settings", "corelet-tenant-provisioning", "corelet-audit-log-viewer", "corelet-shell"],
+    "repos": ["corelet-ta", "corelet-ztac", "corelet-auth-mgmt", "corelet-user-settings", "corelet-tenant-provisioning", "corelet-audit-log-viewer", "corelet-shell", "corelet-alerts"],
     "dependabot_badge_threshold": 5,
     "age_amber_days": 7,
     "age_red_days": 14,
@@ -27,6 +28,11 @@
   },
   "local_stack": {
     "skip_categories": ["docs-only", "ci-config-only", "no-runtime-change", "needs-prod-only-infra"]
+  },
+  "projects": {
+    "root": "~/Projects",
+    "fetch_concurrency": 3,
+    "stale_fetch_hours": 24
   },
   "dashboard": {
     "poll_seconds": 15,
