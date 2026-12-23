@@ -43,6 +43,9 @@
   .hist { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--mute); }
   .hist select { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); max-width:none; flex:1; min-width:0; }
   .bar .hist { width:50%; min-width:min(100%, 360px); }
+  .hist select { border-left-width:4px; }
+  .hist select.tone-done { border-left-color:var(--done); } .hist select.tone-running { border-left-color:var(--running); }
+  .hist select.tone-wait { border-left-color:var(--blocked); } .hist select.tone-failed { border-left-color:var(--failed); }
   .row { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
   .key { font-weight:600; } .title { color:var(--mute); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .badge { font-size:11px; padding:1px 8px; border-radius:99px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.04em; white-space:nowrap; }
@@ -262,16 +265,16 @@ function applyRoute() {
 }
 
 // ---- runs view: chips for runs in progress, History dropdown for finished ones
-// One glyph per run for the dropdown (a native <select> cannot show markup, so plain characters):
-// ✓ done, ▶ an agent is working on it now, ⏳ waiting for you or for reviewers, ✕ failed.
+// One coloured emoji per run for the dropdown (a native <select> cannot show markup, but emoji keep their colour):
+// green check done, blue circle an agent is working on it now, hourglass waiting for you or for reviewers, red cross failed.
 function runState(r) {
   const st = (n) => (r.stages && r.stages[n] && r.stages[n].status) || 'pending';
-  if (r.status === 'done') return openFollowups(r).length ? { icon: '\u23F3', label: 'Done, follow-up PR open' } : { icon: '\u2713', label: 'Done' };
-  if (r.status === 'failed') return { icon: '\u2715', label: 'Failed' };
+  if (r.status === 'done') return openFollowups(r).length ? { icon: '\u23F3', tone: 'wait', label: 'Done, follow-up PR open' } : { icon: '\u2705', tone: 'done', label: 'Done' };
+  if (r.status === 'failed') return { icon: '\u274C', tone: 'failed', label: 'Failed' };
   const working = Object.keys(r.stages || {}).some(n => n !== 'feedback' && st(n) === 'running');
   const needsYou = r.status === 'blocked' || r.status === 'waiting' || st('feedback') === 'running' || (r.meta && r.meta.merged && st('resolve') !== 'done') || (st('resolve') === 'done' && st('verify') !== 'done');
-  if (working && !needsYou) return { icon: '\u25B6', label: 'Running' };
-  return { icon: '\u23F3', label: r.status === 'blocked' ? 'Blocked, needs you' : st('feedback') === 'running' ? 'Waiting for review or merge' : 'Waiting for you' };
+  if (working && !needsYou) return { icon: '\uD83D\uDD35', tone: 'running', label: 'Running' };
+  return { icon: '\u23F3', tone: 'wait', label: r.status === 'blocked' ? 'Blocked, needs you' : st('feedback') === 'running' ? 'Waiting for review or merge' : 'Waiting for you' };
 }
 let lastListSig = null;
 function renderList(runs) {
@@ -285,7 +288,7 @@ function renderList(runs) {
   const grp = (label, rs, lead) => rs.length ? `<optgroup label="${esc(label)} (${rs.length})">${rs.map(r => fmt(r, lead(r))).join('')}</optgroup>` : '';
   const none = runs.some(r => r.key === sel) ? '' : `<option value="" selected>Select a run (${runs.length})</option>`;
   el.innerHTML = runs.length
-    ? `<label class="hist">Run <select id="runsel" class="${act.some(r => r.key === sel) ? 'live' : ''}">${none}${grp('In progress', act, r => r.status)}${grp('Finished', fin, day)}${grp('Archived', arc, r => new Date(r.archive.at).toLocaleDateString([], { month:'short', day:'numeric' }))}</select></label>`
+    ? `<label class="hist">Run <select id="runsel" class="${act.some(r => r.key === sel) ? 'live' : ''} tone-${(runs.find(r => r.key === sel) ? runState(runs.find(r => r.key === sel)).tone : 'none')}">${none}${grp('In progress', act, r => r.status)}${grp('Finished', fin, day)}${grp('Archived', arc, r => new Date(r.archive.at).toLocaleDateString([], { month:'short', day:'numeric' }))}</select></label>`
     : '<span class="none">No runs yet.</span>';
   const sl = document.getElementById('runsel'); if (sl) sl.onchange = (e) => { if (e.target.value) location.hash = '#/runs/' + e.target.value; };
 }
