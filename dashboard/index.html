@@ -41,7 +41,8 @@
   .runs:empty { display:none; }
   .runs { justify-content:flex-end; align-items:center; }
   .hist { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--mute); }
-  .hist select { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); max-width:min(70vw, 620px); }
+  .hist select { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); max-width:none; flex:1; min-width:0; }
+  .bar .hist { width:50%; min-width:min(100%, 360px); }
   .row { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
   .key { font-weight:600; } .title { color:var(--mute); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .badge { font-size:11px; padding:1px 8px; border-radius:99px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.04em; white-space:nowrap; }
@@ -261,6 +262,17 @@ function applyRoute() {
 }
 
 // ---- runs view: chips for runs in progress, History dropdown for finished ones
+// One glyph per run for the dropdown (a native <select> cannot show markup, so plain characters):
+// ✓ done, ▶ an agent is working on it now, ⏳ waiting for you or for reviewers, ✕ failed.
+function runState(r) {
+  const st = (n) => (r.stages && r.stages[n] && r.stages[n].status) || 'pending';
+  if (r.status === 'done') return openFollowups(r).length ? { icon: '\u23F3', label: 'Done, follow-up PR open' } : { icon: '\u2713', label: 'Done' };
+  if (r.status === 'failed') return { icon: '\u2715', label: 'Failed' };
+  const working = Object.keys(r.stages || {}).some(n => n !== 'feedback' && st(n) === 'running');
+  const needsYou = r.status === 'blocked' || r.status === 'waiting' || st('feedback') === 'running' || (r.meta && r.meta.merged && st('resolve') !== 'done') || (st('resolve') === 'done' && st('verify') !== 'done');
+  if (working && !needsYou) return { icon: '\u25B6', label: 'Running' };
+  return { icon: '\u23F3', label: r.status === 'blocked' ? 'Blocked, needs you' : st('feedback') === 'running' ? 'Waiting for review or merge' : 'Waiting for you' };
+}
 let lastListSig = null;
 function renderList(runs) {
   const el = document.getElementById('list');
@@ -268,7 +280,7 @@ function renderList(runs) {
   if (sig === lastListSig || document.activeElement?.id === 'runsel') return; // do not close the dropdown while it is in use
   lastListSig = sig;
   const act = runs.filter(inProgress), arc = runs.filter(r => !inProgress(r) && r.archive), fin = runs.filter(r => !inProgress(r) && !r.archive);
-  const fmt = (r, lead) => `<option value="${esc(r.key)}" ${r.key === sel ? 'selected' : ''}>${esc(r.key)} · ${esc(lead)} · ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' · +' + r.meta.followups.length + ' follow-up' : ''}</option>`;
+  const fmt = (r, lead) => `<option value="${esc(r.key)}" ${r.key === sel ? 'selected' : ''} title="${esc(runState(r).label)}">${runState(r).icon} ${esc(r.key)} · ${esc(lead)} · ${esc(clip(r.title, 60))}${(r.meta?.followups || []).length ? ' · +' + r.meta.followups.length + ' follow-up' : ''}</option>`;
   const day = (r) => new Date(r.updated).toLocaleDateString([], { month:'short', day:'numeric' });
   const grp = (label, rs, lead) => rs.length ? `<optgroup label="${esc(label)} (${rs.length})">${rs.map(r => fmt(r, lead(r))).join('')}</optgroup>` : '';
   const none = runs.some(r => r.key === sel) ? '' : `<option value="" selected>Select a run (${runs.length})</option>`;
