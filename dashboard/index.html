@@ -192,15 +192,26 @@
   #gh-tokbtn { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:5px 12px; border-radius:99px; color:var(--running); background:transparent; border:1px solid var(--running); transition:background .15s,color .15s; }
   #gh-tokbtn:hover { background:var(--running); color:#fff; } #gh-tokbtn svg { flex:none; }
   .bar #gh-tokbtn { margin-right:2px; }
+  /* configuration page: read-only view of the effective settings */
+  .cf-strip { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:4px 12px; align-items:center; font-size:12px; margin-bottom:14px; }
+  .cf-strip .k { color:var(--mute); } .cf-strip code, .cf-tbl code { font:12px ui-monospace,monospace; word-break:break-all; }
+  .cf-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(560px,1fr)); gap:14px; align-items:start; } @media (max-width:640px) { .cf-grid { grid-template-columns:1fr; } }
+  .cf-help { padding:8px 14px 0; font-size:12px; color:var(--mute); }
+  .cf-tbl { width:100%; border-collapse:collapse; } .cf-tbl td { padding:6px 14px; border-top:1px solid var(--line); vertical-align:top; } .cf-tbl tr:first-child td { border-top:0; }
+  .cf-tbl td.p { width:48%; color:var(--ink); } .cf-tbl td.p code { word-break:normal; overflow-wrap:anywhere; } .cf-tbl td.s { width:1%; white-space:nowrap; text-align:right; }
+  .cf-chip { display:inline-block; font:11px ui-monospace,monospace; border:1px solid var(--line); border-radius:99px; padding:0 8px; margin:0 4px 4px 0; }
+  .cf-unit { color:var(--mute); font-size:11px; margin-left:3px; }
+  .cf-gap { height:14px; }
   .gh-g { background:none; border:0; border-radius:0; margin:0; border-bottom:1px solid var(--line); } .gh-g:last-child { border-bottom:0; } .gh-g .rl-gb { padding:0; }
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a><a id="nav-github" href="#/github">Github</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a><a id="nav-github" href="#/github">Github</a><a id="nav-config" href="#/config">Configuration</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
 <main>
   <section id="home" class="home"></section>
   <section id="rulesview" hidden></section>
   <section id="githubview" hidden></section>
+  <section id="configview" hidden></section>
   <section id="runsview" hidden>
     <div id="list" class="bar"></div>
     <section id="detail"></section>
@@ -277,7 +288,7 @@ function pipe(s, labels) {
 // ---- routing: #/ is Home, #/runs[/KEY] is the run view
 let view = 'home', allRuns = [];
 const KEYRE = /^[A-Z][A-Z0-9]+-\d+$/;
-const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : v === 'github' ? 'github' : 'home', key: KEYRE.test(k || '') ? k : null }; };
+const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : v === 'github' ? 'github' : v === 'config' ? 'config' : 'home', key: KEYRE.test(k || '') ? k : null }; };
 const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
 const allFollowups = (r) => (r.meta?.followups || []).concat(...(r.meta?.rounds || []).map(x => x.followups || []));
 const openFollowups = (r) => allFollowups(r).filter(f => f.state === 'open');
@@ -287,9 +298,9 @@ function resetRunState() { art = null; lastDetail = null; lastAct = null; lastLi
 function applyRoute() {
   const r = route(); view = r.view;
   if (view === 'runs') { if (r.key !== sel) { sel = r.key; resetRunState(); } } else { sel = null; curDetail = null; lastHome = null; }
-  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules'; document.getElementById('githubview').hidden = view !== 'github';
-  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : ''; document.getElementById('nav-github').className = view === 'github' ? 'on' : '';
-  ghEnter();
+  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules'; document.getElementById('githubview').hidden = view !== 'github'; document.getElementById('configview').hidden = view !== 'config';
+  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : ''; document.getElementById('nav-github').className = view === 'github' ? 'on' : ''; document.getElementById('nav-config').className = view === 'config' ? 'on' : '';
+  ghEnter(); if (view === 'config') cfgPage(true);
   setStamp(); refresh();
 }
 
@@ -558,7 +569,7 @@ async function gate(name, decision) {
 async function refresh() {
   try {
     const runs = await get('/api/runs'); allRuns = runs;
-    if (view === 'github') { setStamp(); return; }   // GitHub is fetched on entry, on Refresh and every 5 minutes, never from this poll
+    if (view === 'github' || view === 'config') { setStamp(); return; }   // GitHub is fetched on entry, on Refresh and every 5 minutes, never from this poll
     if (view === 'rules') { if (!rulesData) await loadRules(); setStamp(); return; }
     if (view === 'home') { await renderHome(runs); setStamp(); return; }
     if (!sel) {
@@ -753,6 +764,37 @@ function renderGithub() {
   document.getElementById('gh-tokbtn').onclick = ghTokToggle;
   [['review', 'gh-grp-review'], ['dep', 'gh-grp-dep']].forEach(([k, id]) => { const b = document.getElementById(id); if (b) b.onclick = () => { ghFlat[k] = !ghFlat[k]; renderGithub(); }; });
   bodyEl.querySelectorAll('details[data-gid]').forEach(d => d.addEventListener('toggle', () => { d.open ? ghOpen.add(d.dataset.gid) : ghOpen.delete(d.dataset.gid); }));
+}
+// ---- configuration page: read-only view of GET /api/config (defaults overlaid by the user's settings.json)
+const cfLeaves = (o, prefix = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? cfLeaves(v, prefix ? prefix + '.' + k : k) : [[prefix ? prefix + '.' + k : k, v]]));
+function cfValue(p, v) {
+  if (Array.isArray(v)) return v.map(x => `<span class="cf-chip">${esc(x)}</span>`).join('') || '<span style="color:var(--mute)">(empty)</span>';
+  if (typeof v === 'boolean') return `<span class="badge s-${v ? 'done' : 'pending'}">${v ? 'on' : 'off'}</span>`;
+  if (typeof v === 'number') { const u = /_seconds$/.test(p) ? 's' : /_minutes$/.test(p) ? 'min' : /_days$/.test(p) ? 'days' : ''; return `<code>${esc(v)}</code>${u ? `<span class="cf-unit">${u}</span>` : ''}`; }
+  return `<code>${esc(v)}</code>`;
+}
+async function cfgPage(reload) {
+  const el = document.getElementById('configview'); if (!el) return;
+  if (reload) { await cfgLoad(); }
+  const c = CFG, pth = c.paths || {}, issues = c.issues || [], sec = (c.secrets || {})['github-token'];
+  const strip = `<div class="gh-p" style="margin-bottom:14px"><div class="gh-h"><b>Configuration</b><span class="r"><span class="badge s-${issues.length ? 'failed' : 'done'}" title="Problems found in settings.json">${issues.length} issue${issues.length === 1 ? '' : 's'}</span><button id="cf-reload">Reload</button></span></div>
+    <div class="cf-strip" style="padding:10px 14px 4px">
+      <span class="k">Defaults (shipped)</span><code>${esc(pth.defaultsFile || '')}</code><span></span>
+      <span class="k">Your settings</span><code>${esc(pth.settingsFile || '')}</code><span class="badge s-${pth.settingsExists ? 'running' : 'pending'}">${pth.settingsExists ? 'exists' : 'missing'}</span>
+      <span class="k">User config dir</span><code>${esc(pth.userConfigDir || '')}</code><span></span>
+      <span class="k">ERGON_HOME</span><code>${esc(pth.ergonHome || '')}</code><span></span>
+      <span class="k">Runs</span><code>${esc(pth.runsDir || '')}</code><span></span></div></div>`;
+  const groups = Object.entries(c.values || {}).map(([g, obj]) => {
+    const rows = cfLeaves(obj, g).map(([p, v]) => { const src = (c.sources || {})[p] || 'default';
+      return `<tr><td class="p"><code>${esc(p)}</code></td><td>${cfValue(p, v)}</td><td class="s"><span class="badge s-${src === 'user' ? 'running' : 'pending'}">${esc(src)}</span></td></tr>`; }).join('');
+    const d = (c.descriptions || {})[g];
+    return `<div class="gh-p"><div class="gh-h"><b>${esc(g)}</b></div>${d ? `<div class="cf-help">${esc(d)}</div>` : ''}<table class="cf-tbl">${rows}</table></div>`;
+  }).join('');
+  const issuesCard = issues.length ? `<div class="gh-p" style="border-color:var(--failed)"><div class="gh-h"><b>Issues</b><span class="badge s-failed">${issues.length}</span></div><table class="cf-tbl">${issues.map(i => `<tr><td class="p"><code>${esc(i.path)}</code></td><td>${esc(i.problem)}</td></tr>`).join('')}</table></div>` : '';
+  const secrets = `<div class="gh-p"><div class="gh-h"><b>Secrets</b></div><div class="cf-help">Names and whether they are set, never values. They live in the user config dir, not in settings.</div><table class="cf-tbl"><tr><td class="p"><code>github-token</code></td><td>${sec && sec.configured ? 'saved' : 'not saved'}</td><td class="s"><span class="badge s-${sec && sec.configured ? 'running' : 'pending'}">${sec && sec.source === 'saved' ? 'token' : 'gh login'}</span></td></tr></table><div class="cf-help" style="padding-bottom:8px">Active GitHub credential: ${sec && sec.source === 'saved' ? 'the token you saved' : 'the gh login on this machine'}. Change it with the Token button on the Github tab.</div></div>`;
+  el.innerHTML = strip + `<div class="cf-grid">${groups}${secrets}</div>` + (issuesCard ? `<div class="cf-gap"></div>${issuesCard}` : '') +
+    `<p class="none" style="margin-top:14px">Read-only. To override a setting, edit <code>${esc(pth.settingsFile || '~/.ergon/config/settings.json')}</code>: only the keys you set are overridden, and a change is picked up without a restart (press Reload). The shipped defaults are in <code>config/defaults.json</code>.</p>`;
+  document.getElementById('cf-reload').onclick = () => cfgPage(true);
 }
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };
