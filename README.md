@@ -3,12 +3,12 @@
 Jira ticket to merged PR, orchestrated by a master agent that spawns one isolated sub-agent per stage.
 
 ```
-intake > analyze > locate > plan > [plan gate] > implement > test > pr > feedback > resolve
- (master)  analyst   scout   planner  you/dashboard  implementer tester  pr-opener pr-handler (master)
+intake > analyze > locate > plan > [plan gate] > implement > test > pr > feedback > resolve > verify
+ (master)  analyst   scout   planner  you/dashboard  implementer tester  pr-opener pr-handler (master)  (master + you)
 ```
 
 Each stage reads artifacts from `~/.ergon/runs/<KEY>/artifacts/` and writes exactly one back
-(`00-ticket.md` ... `08-resolve.md`). `bin/ergon` is the only writer of `state.json` and validates each
+(`00-ticket.md` ... `09-verify.md`). `bin/ergon` is the only writer of `state.json` and validates each
 artifact's required sections, so every stage is restartable and independent.
 
 ## Use
@@ -35,6 +35,7 @@ ergon push KEY REPO        # push a ticket branch: right credentials per remote,
 | No PR unless the tester returned PASS for every repo, on the exact commit that will be pushed | `ergon start pr` checks verdict and HEAD vs tested SHA |
 | No Jira resolve before all PRs are merged | `ergon start resolve` checks `meta.merged` (set by `ergon watch`) |
 | Artifacts are well formed and stay inside the run dir | `ergon done` |
+| No finished run before every deployment tier is verified or not applicable | `ergon done verify` checks `meta.tiers` (`ergon tier`) |
 | Fixed-port dev stacks are not used concurrently | `ergon lock` |
 
 The orchestrator never merges, force-pushes, or clones outside `~/Projects` without asking.

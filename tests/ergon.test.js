@@ -119,3 +119,45 @@ test('resolve closes a feedback stage that was left running', () => {
   const s = JSON.parse(ergon('show', 'CORE-9101').stdout);
   assert.strictEqual(s.stages.feedback.status, 'done'); assert.strictEqual(s.stages.resolve.status, 'done');
 });
+
+const readState = (key) => JSON.parse(fs.readFileSync(path.join(HOME, 'runs', key, 'state.json'), 'utf8'));
+const editState = (key, f) => { const p = path.join(HOME, 'runs', key, 'state.json'), s = readState(key); f(s); fs.writeFileSync(p, JSON.stringify(s)); };
+const verifyDoc = '## Tiers\nall\n## Checks\nx\n## Jira\nnone\n';
+
+test('verify is refused before resolve is done, and tier validates names and needs verify or resolve', () => {
+  ok(ergon('init', 'CORE-9200'));
+  fails(ergon('start', 'CORE-9200', 'verify'), /resolve/);
+  fails(ergon('tier', 'CORE-9200', 'stage', 'verified'), /verify stage started or resolve done/);
+  editState('CORE-9200', (s) => { s.stages.resolve.status = 'done'; });
+  fails(ergon('tier', 'CORE-9200', 'qa', 'verified'), /tier must be one of/);
+  fails(ergon('tier', 'CORE-9200', 'stage', 'great'), /tier status must be one of/);
+  ok(ergon('tier', 'CORE-9200', 'stage', 'deployed', '--sha', 'abc1234', '--note', 'seen in gitops'));
+  const t = readState('CORE-9200').meta.tiers.stage; assert.strictEqual(t.status, 'deployed'); assert.strictEqual(t.sha, 'abc1234'); assert.strictEqual(t.note, 'seen in gitops'); assert.ok(t.updated);
+});
+
+test('done verify needs every tier verified or not-applicable; the run is done only then', () => {
+  const key = 'CORE-9201'; ok(ergon('init', key));
+  editState(key, (s) => { for (const x of Object.keys(s.stages)) if (x !== 'verify') s.stages[x].status = 'done'; s.status = 'running'; });
+  ok(ergon('start', key, 'verify'));
+  assert.deepStrictEqual(Object.keys(readState(key).meta.tiers), ['dev-tier', 'stage', 'production']);
+  art(key, '09-verify.md', verifyDoc);
+  fails(ergon('done', key, 'verify', '--artifact', '09-verify.md'), /dev-tier, stage, production/);
+  ok(ergon('tier', key, 'dev-tier', 'verified')); ok(ergon('tier', key, 'stage', 'verified'));
+  fails(ergon('done', key, 'verify', '--artifact', '09-verify.md'), /production/);
+  assert.notStrictEqual(readState(key).status, 'done'); assert.strictEqual(readState(key).current, 'verify');
+  ok(ergon('tier', key, 'production', 'not-applicable', '--note', 'flag off'));
+  ok(ergon('done', key, 'verify', '--artifact', '09-verify.md'));
+  assert.strictEqual(readState(key).status, 'done');
+});
+
+test('a state file from before the verify stage is migrated on load', () => {
+  for (const [key, resolve, verify, status] of [['CORE-9202', 'done', 'done', 'done'], ['CORE-9203', 'pending', 'pending', 'running']]) {
+    ok(ergon('init', key));
+    editState(key, (s) => { delete s.stages.verify; s.stages.resolve.status = resolve; s.status = status; });
+    const s = JSON.parse(ergon('show', key).stdout);
+    assert.strictEqual(s.stages.verify.status, verify);
+    if (verify === 'done') { assert.strictEqual(s.stages.verify.skipped, true); assert.match(s.stages.verify.summary, /predates the verify stage/); }
+  }
+  ok(ergon('progress', 'CORE-9202', 'resolve', 'x'));   // any save persists the migrated state
+  assert.strictEqual(readState('CORE-9202').status, 'done'); assert.strictEqual(readState('CORE-9202').stages.verify.status, 'done');
+});

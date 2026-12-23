@@ -23,7 +23,10 @@ const RUNS = path.join(HOME, 'runs');
 const LOCKS = path.join(HOME, 'locks');
 const ROOT = path.resolve(__dirname, '..');
 
-const STAGES = ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve'];
+const STAGES = ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve', 'verify'];
+// Deployment tiers the verify stage tracks, and the states a tier can be in.
+const TIERS = ['dev-tier', 'stage', 'production'];
+const TIER_STATUS = ['pending', 'deployed', 'verified', 'not-applicable'];
 // Stages that run once per affected repo.
 const PER_REPO = new Set(['implement', 'test', 'pr']);
 // The local stack is required unless the work falls in one of these named categories (see profiles/core.md).
@@ -50,6 +53,7 @@ const REQUIRED = {
   pr: ['## Pull request'],
   feedback: ['## Round', '## Triage'],
   resolve: ['## Jira'],
+  verify: ['## Tiers', '## Checks', '## Jira'],
 };
 
 const now = () => new Date().toISOString();
@@ -59,8 +63,15 @@ const statePath = (k) => path.join(runDir(k), 'state.json');
 
 function load(k) {
   if (!/^[A-Z][A-Z0-9]+-\d+$/.test(k || '')) die(`bad ticket key: ${k}`);
-  try { return JSON.parse(fs.readFileSync(statePath(k), 'utf8')); }
+  let s;
+  try { s = JSON.parse(fs.readFileSync(statePath(k), 'utf8')); }
   catch { die(`no run for ${k} (run: ergon init ${k} ...)`); }
+  // Runs created before the verify stage existed: add it in memory (persisted on the next save).
+  if (s.stages && !s.stages.verify) {
+    const old = s.stages.resolve && s.stages.resolve.status === 'done';
+    s.stages.verify = old ? { status: 'done', attempts: 0, summary: 'not tracked (run predates the verify stage)', skipped: true } : { status: 'pending', attempts: 0 };
+  }
+  return s;
 }
 function save(s) {
   s.updated = now();
@@ -111,9 +122,9 @@ function overall(s) {
   if (sts.includes('failed')) s.status = 'failed';
   else if (sts.includes('blocked')) s.status = 'blocked';
   else if (gateWaiting) s.status = 'waiting';
-  else if (s.stages.resolve.status === 'done') s.status = 'done';
+  else if (s.stages.resolve.status === 'done' && s.stages.verify.status === 'done') s.status = 'done';
   else s.status = 'running';
-  s.current = STAGES.find((x) => s.stages[x].status !== 'done') || 'resolve';
+  s.current = STAGES.find((x) => s.stages[x].status !== 'done') || 'verify';
 }
 function artifactPath(k, rel) {
   const base = path.join(runDir(k), 'artifacts');
@@ -261,6 +272,11 @@ const COMMANDS = {
       }
     }
     if (name === 'resolve' && !s.meta.merged) die('resolve requires all PRs merged (meta.merged=true, set by ergon watch-pr)', 3);
+    if (name === 'verify') {
+      if (s.stages.resolve.status !== 'done') die('verify requires the resolve stage to be done (the change is merged and the ticket resolved)', 3);
+      s.meta.tiers = s.meta.tiers || {};
+      for (const t of TIERS) if (!s.meta.tiers[t]) s.meta.tiers[t] = { status: 'pending' };
+    }
     const st = stageOf(s, name, opt.repo);
     st.status = 'running'; st.attempts = (st.attempts || 0) + 1; st.started = now(); delete st.finished; delete st.note; delete st.progress;
     rollup(s, name); overall(s); save(s);
@@ -295,6 +311,10 @@ const COMMANDS = {
         if (ps && ps.required) die(`the plan marks the local stack REQUIRED for ${opt.repo || 'this repo'}; a PASS cannot skip it (${m[1]}). Run the stack, or report BLOCKED with the reason`);
       }
     }
+    if (name === 'verify') {
+      const open = TIERS.filter((t) => !['verified', 'not-applicable'].includes((s.meta.tiers || {})[t]?.status));
+      if (open.length) die(`verify: every tier must be verified or not-applicable; not yet: ${open.join(', ')} (ergon tier ${key} <tier> verified|not-applicable)`, 3);
+    }
     if (name === 'resolve' && s.stages.feedback && s.stages.feedback.status === 'running') {
       // The feedback loop ends when the PRs merge; do not leave it `running` once the run resolves.
       Object.assign(s.stages.feedback, { status: 'done', finished: now(), summary: s.stages.feedback.summary || 'closed at resolve' }); delete s.stages.feedback.progress;
@@ -306,6 +326,17 @@ const COMMANDS = {
     if (opt['tested-sha']) st.tested_sha = opt['tested-sha'];
     rollup(s, name); overall(s); save(s);
     event(key, `${name}${opt.repo ? ':' + opt.repo : ''} done${opt.verdict ? ' [' + opt.verdict + ']' : ''}: ${opt.summary || ''}`);
+  },
+  // ergon tier KEY <dev-tier|stage|production> <pending|deployed|verified|not-applicable> [--sha C] [--note T]
+  tier(pos, opt) {
+    const [key, tier, status] = pos; const s = load(key);
+    if (!TIERS.includes(tier)) die(`tier must be one of ${TIERS.join(', ')}`);
+    if (!TIER_STATUS.includes(status)) die(`tier status must be one of ${TIER_STATUS.join(', ')}`);
+    if (s.stages.verify.status === 'pending' && s.stages.resolve.status !== 'done') die('tier needs the verify stage started or resolve done (ergon start KEY verify)', 3);
+    s.meta.tiers = s.meta.tiers || {};
+    s.meta.tiers[tier] = { status, sha: opt.sha === true ? undefined : opt.sha, note: opt.note === true ? undefined : opt.note, updated: now() };
+    save(s);
+    event(key, `tier ${tier}: ${status}${opt.sha && opt.sha !== true ? ' @' + String(opt.sha).slice(0, 8) : ''}${opt.note && opt.note !== true ? ': ' + opt.note : ''}`);
   },
   fail(pos, opt) {
     const [key, name] = pos; const s = load(key);
