@@ -14,9 +14,24 @@
   header { display:flex; align-items:baseline; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); }
   header h1 { font-size:16px; margin:0; } header span { color:var(--mute); font-size:12px; }
   header { align-items:center; } .status { margin-left:auto; display:flex; gap:16px; font-size:12px; color:var(--mute); }
-  .sso { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--mute); }
-  .sso button { font-size:12px; padding:3px 10px; }
-  .sso code { font:12px ui-monospace,monospace; color:var(--ink); }
+  /* AWS SSO login: a divider separates it from the connection status */
+  .sso { display:flex; gap:10px; align-items:center; font-size:12px; color:var(--mute); margin-left:4px; padding-left:16px; border-left:1px solid var(--line); min-height:26px; }
+  .sso:empty { display:none; }
+  .sso .ssobtn { display:inline-flex; align-items:center; gap:6px; font:inherit; font-size:12px; font-weight:600; padding:5px 12px; border-radius:99px; cursor:pointer;
+                 color:var(--running); background:transparent; border:1px solid var(--running); transition:background .15s,color .15s,box-shadow .15s; }
+  .sso .ssobtn:hover:not(:disabled) { background:var(--running); color:#fff; box-shadow:0 1px 4px rgba(37,99,235,.35); }
+  .sso .ssobtn:focus-visible { outline:2px solid var(--running); outline-offset:2px; }
+  .sso .ssobtn:disabled { cursor:default; opacity:.8; }
+  .sso .ssobtn svg { width:13px; height:13px; flex:none; }
+  .sso .ssobtn.busy svg { animation:ssospin 1s linear infinite; }
+  @keyframes ssospin { to { transform:rotate(360deg); } }
+  .sso .ssomsg { display:inline-flex; align-items:center; gap:8px; }
+  .sso .ssochip { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:99px; border:1px solid var(--line); background:var(--card); }
+  .sso .ssochip.ok { color:var(--done); border-color:var(--done); } .sso .ssochip.fail { color:var(--failed); border-color:var(--failed); }
+  .sso a { color:var(--running); text-decoration:none; font-weight:600; } .sso a:hover { text-decoration:underline; }
+  .sso code { font:600 12px ui-monospace,monospace; letter-spacing:.08em; color:var(--ink); background:var(--card); border:1px dashed var(--mute); border-radius:6px; padding:2px 8px; }
+  .sso .ssocopy { font:inherit; font-size:11px; padding:2px 8px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  .sso .ssocopy:hover { border-color:var(--mute); }
   .conn::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:var(--mute); vertical-align:1px; }
   .conn.live::before { background:var(--done); } .conn.reconnecting::before { background:var(--blocked); } .conn.disconnected::before { background:var(--failed); }
   main { padding:14px 20px 28px; max-width:1500px; margin:0 auto; }
@@ -544,13 +559,15 @@ async function ssoLoad() {
 }
 function renderSso() {
   const el = document.getElementById('sso'); if (!el) return;
-  if (!sso) { el.innerHTML = ''; return; }
+  if (!sso) { el.innerHTML = ''; el.dataset.html = ''; return; }
   const waiting = sso.state === 'waiting';
+  const lock = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>';
+  const spin = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M14 8a6 6 0 1 1-3-5.2"/></svg>';
   let msg = '';
-  if (waiting) msg = (sso.url ? `<a href="${esc(sso.url)}" target="_blank" rel="noopener">Open the sign-in page</a>` : 'Starting') + (sso.code ? ` code <code>${esc(sso.code)}</code> <button data-copycode="${esc(sso.code)}">Copy</button>` : '');
-  else if (sso.state === 'ok') msg = '<span class="s-done">Signed in</span>';
-  else if (sso.state === 'failed') msg = `<span class="s-failed">${esc(clip(sso.message || 'Login failed', 120))}</span>`;
-  const html = `<button id="ssobtn" ${waiting ? 'disabled' : ''} title="Runs aws sso login --no-browser on this machine">AWS SSO login</button>${msg}`;
+  if (waiting) msg = (sso.url ? `<a href="${esc(sso.url)}" target="_blank" rel="noopener">Open the sign-in page</a>` : '<span>Starting</span>') + (sso.code ? `<code>${esc(sso.code)}</code><button class="ssocopy" data-copycode="${esc(sso.code)}">Copy</button>` : '');
+  else if (sso.state === 'ok') msg = '<span class="ssochip ok">&#10003; Signed in</span>';
+  else if (sso.state === 'failed') msg = `<span class="ssochip fail">${esc(clip(sso.message || 'Login failed', 120))}</span>`;
+  const html = `<button id="ssobtn" class="ssobtn${waiting ? ' busy' : ''}" ${waiting ? 'disabled' : ''} title="Runs aws sso login --no-browser on this machine">${waiting ? spin : lock}${waiting ? 'Waiting for sign-in' : 'AWS SSO login'}</button>${msg ? `<span class="ssomsg">${msg}</span>` : ''}`;
   if (html === el.dataset.html) return; el.dataset.html = html; el.innerHTML = html;
   document.getElementById('ssobtn').onclick = async () => {
     try { sso = { ...sso, ...(await (await fetch('/api/sso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json()) }; } catch { /* shown on the next poll */ }
