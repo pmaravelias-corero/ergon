@@ -4,7 +4,7 @@
     "verify": "The verify stage: the deployment tiers `ergon tier` tracks and `ergon done verify` requires to be verified or not-applicable.",
     "local_stack": "The categories a plan may use to say the local stack is NOT REQUIRED.",
     "models": "Which model each Ergon sub-agent runs on. The orchestrator reads it with `ergon model <agent>` and passes it when it spawns the agent (agents/*.md frontmatter is not used). The cheapest model that is reliably right for the step: planning gets the strongest model because a mistake there multiplies; mechanical, templated steps get the smallest. Allowed: inherit (the session's model), fable, opus, sonnet, haiku. `tasks` is display text only.",
-    "projects": "The Projects tab: where the clones of the github.repos live (read-only status plus a fetch, never a reset) and when a repo counts as stale.",
+    "projects": "The Projects tab: where the clones of the github.repos live (status, a safe Fetch all, and Sync all, which resets after asking) and when a repo counts as stale.",
     "dashboard": "How often the dashboard page polls and re-renders. Live updates themselves arrive over server-sent events."
   },
   "github": {
