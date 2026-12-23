@@ -60,3 +60,38 @@ test('effective() reads settings.json, reports invalid JSON, and follows edits w
   assert.strictEqual(S.get('github.org'), 'corero-eng');
   fs.rmSync(userFile, { force: true }); assert.strictEqual(S.effective().values.github.cache_ttl_seconds, 60);
 });
+
+// ---- the CLI reads its tiers and skip categories from the effective settings
+const { spawnSync } = require('child_process');
+const BIN = path.join(__dirname, '..', 'bin', 'ergon');
+const cli = (...a) => spawnSync(process.execPath, [BIN, ...a], { encoding: 'utf8', env: { ...process.env, ERGON_HOME: HOME, ERGON_SSH_SETUP: 'true' } });
+const state = (k) => JSON.parse(fs.readFileSync(path.join(HOME, 'runs', k, 'state.json'), 'utf8'));
+const resolved = (k) => { assert.strictEqual(cli('init', k).status, 0); const p = path.join(HOME, 'runs', k, 'state.json'), s = state(k); for (const x of Object.keys(s.stages)) if (x !== 'verify') s.stages[x].status = 'done'; fs.writeFileSync(p, JSON.stringify(s)); };
+
+test('ergon tier and verify follow verify.tiers: a third tier can be added, one can be removed', () => {
+  fs.rmSync(userFile, { force: true });
+  resolved('CORE-9700');
+  assert.notStrictEqual(cli('tier', 'CORE-9700', 'production', 'verified').status, 0);          // not a default tier
+  writeUser({ verify: { tiers: ['dev-tier', 'stage', 'production'] } });
+  assert.strictEqual(cli('tier', 'CORE-9700', 'production', 'verified').status, 0);              // now it is
+  assert.strictEqual(cli('start', 'CORE-9700', 'verify').status, 0);
+  assert.deepStrictEqual(Object.keys(state('CORE-9700').meta.tiers).sort(), ['dev-tier', 'production', 'stage']);
+  fs.mkdirSync(path.join(HOME, 'runs', 'CORE-9700', 'artifacts'), { recursive: true }); fs.writeFileSync(path.join(HOME, 'runs', 'CORE-9700', 'artifacts', '09-verify.md'), '## Tiers\nx\n## Checks\nx\n## Jira\nx\n');
+  cli('tier', 'CORE-9700', 'dev-tier', 'verified');
+  const r = cli('done', 'CORE-9700', 'verify', '--artifact', '09-verify.md'); assert.notStrictEqual(r.status, 0); assert.match(r.stderr, /not yet: stage/);
+  writeUser({ verify: { tiers: ['dev-tier'] } });                                                  // removing tiers: stage no longer blocks
+  assert.strictEqual(cli('done', 'CORE-9700', 'verify', '--artifact', '09-verify.md').status, 0);
+  assert.notStrictEqual(cli('tier', 'CORE-9700', 'stage', 'verified').status, 0);
+  fs.rmSync(userFile, { force: true });
+});
+
+test('local-stack skip categories come from settings', () => {
+  writeUser({ local_stack: { skip_categories: ['docs-only', 'my-own'] } });
+  assert.strictEqual(cli('init', 'CORE-9701').status, 0); cli('set', 'CORE-9701', 'repos=demo');
+  fs.mkdirSync(path.join(HOME, 'runs', 'CORE-9701', 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(HOME, 'runs', 'CORE-9701', 'artifacts', '03-plan.md'), '## Approach\nx\n## Files to change\nx\n## Local stack\ndemo: NOT REQUIRED: my-own\n## Test plan\nx\n## Risks\nx\n');
+  assert.strictEqual(cli('done', 'CORE-9701', 'plan', '--artifact', '03-plan.md').status, 0);
+  writeUser({ local_stack: { skip_categories: ['docs-only'] } });
+  assert.match(cli('done', 'CORE-9701', 'plan', '--artifact', '03-plan.md').stderr, /unknown skip category/);
+  fs.rmSync(userFile, { force: true });
+});

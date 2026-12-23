@@ -25,12 +25,14 @@ const ROOT = path.resolve(__dirname, '..');
 
 const STAGES = ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve', 'verify'];
 // Deployment tiers the verify stage tracks, and the states a tier can be in.
-const TIERS = ['dev-tier', 'stage'];   // production is out of scope: the user has no access to it
+// Settings come from config/defaults.json, overridden by the user's settings.json (lib/settings.js), read fresh on each use.
+const settings = require('../lib/settings');
+const tiers = () => settings.effective().values.verify.tiers;   // default: dev-tier and stage (production is out of scope: the user has no access to it)
 const TIER_STATUS = ['pending', 'deployed', 'verified', 'not-applicable'];
 // Stages that run once per affected repo.
 const PER_REPO = new Set(['implement', 'test', 'pr']);
 // The local stack is required unless the work falls in one of these named categories (see profiles/core.md).
-const SKIP_CATEGORIES = ['docs-only', 'ci-config-only', 'no-runtime-change', 'needs-prod-only-infra'];
+const skipCategories = () => settings.effective().values.local_stack.skip_categories;
 const sectionBody = (text, heading) => { const i = text.indexOf(heading); if (i < 0) return null; const rest = text.slice(i + heading.length); const j = rest.search(/\n##? /); return (j < 0 ? rest : rest.slice(0, j)).trim(); };
 // Plan: per repo `<repo>: REQUIRED` or `<repo>: NOT REQUIRED: <category>` (a bare `REQUIRED` line also counts for a single repo).
 function planStack(planText, repo) {
@@ -297,7 +299,7 @@ const COMMANDS = {
     if (name === 'verify') {
       if (s.stages.resolve.status !== 'done') die('verify requires the resolve stage to be done (the change is merged and the ticket resolved)', 3);
       s.meta.tiers = s.meta.tiers || {};
-      for (const t of TIERS) if (!s.meta.tiers[t]) s.meta.tiers[t] = { status: 'pending' };
+      for (const t of tiers()) if (!s.meta.tiers[t]) s.meta.tiers[t] = { status: 'pending' };
     }
     const st = stageOf(s, name, opt.repo);
     st.status = 'running'; st.attempts = (st.attempts || 0) + 1; st.started = now(); delete st.finished; delete st.note; delete st.progress;
@@ -313,7 +315,7 @@ const COMMANDS = {
     const missing = (REQUIRED[name] || []).filter((h) => !text.includes(h));
     if (missing.length) die(`artifact ${opt.artifact} lacks required sections: ${missing.join(' | ')}`);
     if (name === 'plan') {
-      for (const r of (s.meta.repos || [])) { const ps = planStack(text, r); if (!ps) die(`plan: '## Local stack' needs a line "${r}: REQUIRED" or "${r}: NOT REQUIRED: <${SKIP_CATEGORIES.join('|')}>"`); if (!ps.required && !SKIP_CATEGORIES.includes(ps.category)) die(`plan: unknown skip category '${ps.category}' for ${r}; allowed: ${SKIP_CATEGORIES.join(', ')}`); }
+      for (const r of (s.meta.repos || [])) { const ps = planStack(text, r); if (!ps) die(`plan: '## Local stack' needs a line "${r}: REQUIRED" or "${r}: NOT REQUIRED: <${skipCategories().join('|')}>"`); if (!ps.required && !skipCategories().includes(ps.category)) die(`plan: unknown skip category '${ps.category}' for ${r}; allowed: ${skipCategories().join(', ')}`); }
     }
     if (name === 'test' && String(opt.verdict || '').toUpperCase() === 'PASS') {
       const body = sectionBody(text, '## Integration check');
@@ -329,12 +331,12 @@ const COMMANDS = {
       }
       else {
         const m = first.match(/^NOT RUN:\s*([a-z-]+)/);
-        if (!m || !SKIP_CATEGORIES.includes(m[1])) die(`Integration check first line must be "RUN" or "NOT RUN: <${SKIP_CATEGORIES.join('|')}>", got: ${first.slice(0, 60)}`);
+        if (!m || !skipCategories().includes(m[1])) die(`Integration check first line must be "RUN" or "NOT RUN: <${skipCategories().join('|')}>", got: ${first.slice(0, 60)}`);
         if (ps && ps.required) die(`the plan marks the local stack REQUIRED for ${opt.repo || 'this repo'}; a PASS cannot skip it (${m[1]}). Run the stack, or report BLOCKED with the reason`);
       }
     }
     if (name === 'verify') {
-      const open = TIERS.filter((t) => !['verified', 'not-applicable'].includes((s.meta.tiers || {})[t]?.status));
+      const open = tiers().filter((t) => !['verified', 'not-applicable'].includes((s.meta.tiers || {})[t]?.status));
       if (open.length) die(`verify: every tier must be verified or not-applicable; not yet: ${open.join(', ')} (ergon tier ${key} <tier> verified|not-applicable)`, 3);
     }
     if (name === 'resolve' && s.stages.feedback && s.stages.feedback.status === 'running') {
@@ -349,10 +351,10 @@ const COMMANDS = {
     rollup(s, name); overall(s); save(s);
     event(key, `${name}${opt.repo ? ':' + opt.repo : ''} done${opt.verdict ? ' [' + opt.verdict + ']' : ''}: ${opt.summary || ''}`);
   },
-  // ergon tier KEY <dev-tier|stage> <pending|deployed|verified|not-applicable> [--sha C] [--note T]
+  // ergon tier KEY <tier> <pending|deployed|verified|not-applicable> [--sha C] [--note T]
   tier(pos, opt) {
     const [key, tier, status] = pos; const s = load(key);
-    if (!TIERS.includes(tier)) die(`tier must be one of ${TIERS.join(', ')}`);
+    if (!tiers().includes(tier)) die(`tier must be one of ${tiers().join(', ')}`);
     if (!TIER_STATUS.includes(status)) die(`tier status must be one of ${TIER_STATUS.join(', ')}`);
     if (s.stages.verify.status === 'pending' && s.stages.resolve.status !== 'done') die('tier needs the verify stage started or resolve done (ergon start KEY verify)', 3);
     s.meta.tiers = s.meta.tiers || {};
