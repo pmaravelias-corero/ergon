@@ -56,6 +56,11 @@ const REQUIRED = {
   verify: ['## Tiers', '## Checks', '## Jira'],
 };
 
+// The branch a repo's work is on: its own entry in meta.branches, else the run's default meta.branch.
+const branchOf = (s, repo) => (s.meta.branches && s.meta.branches[repo]) || s.meta.branch;
+// Every follow-up PR recorded on the run, in the current round and in earlier rounds.
+const allFollowups = (s) => (s.meta.followups || []).concat(...(s.meta.rounds || []).map((r) => r.followups || []));
+
 const now = () => new Date().toISOString();
 const die = (m, code = 1) => { process.stderr.write(`ergon: ${m}\n`); process.exit(code); };
 const runDir = (k) => path.join(RUNS, k);
@@ -148,7 +153,7 @@ function archiveRun(key, reason, days, dry, sweep) {
   const s = load(key), dir = runDir(key);
   if (s.archive) return { done: false, why: 'already archived' };
   if (s.status !== 'done') return { done: false, why: `status is ${s.status}, only done runs can be archived` };
-  const open = (s.meta.followups || []).filter((f) => f.state === 'open').length;
+  const open = allFollowups(s).filter((f) => f.state === 'open').length;
   if (open) return { done: false, why: `${open} follow-up PR(s) still open` };
   if (sweep) { const age = (Date.now() - new Date(s.updated).getTime()) / 86400000; if (!(age > days)) return { done: false, why: `updated ${Math.floor(age)} days ago` }; }
   const names = fs.readdirSync(dir).filter((f) => f !== 'state.json' && f !== ARCHIVE_FILE && !f.startsWith('.') && !f.endsWith('.tmp'));
@@ -376,7 +381,32 @@ const COMMANDS = {
     rollup(s, name); overall(s); save(s);
     event(key, `${name} unblocked`);
   },
-  // ergon set KEY title=... repos=a,b branch=... base=... drop-pr=REPO
+  // ergon round KEY [--note "why"] [--allow-open]: start the next round of work on the same ticket (a second phase).
+  // Round 1 is implicit. The closing round goes to meta.rounds, its artifacts move to artifacts/round-<n>/, and the
+  // current round (PRs, worktrees, branches, stages from locate on, gates, tiers) starts clean. Worktrees are not deleted.
+  round(pos, opt) {
+    const [key] = pos; if (!key) die('usage: ergon round KEY [--note "why"] [--allow-open]');
+    const s = load(key);
+    const openPrs = Object.entries(s.meta.prs || {}).filter(([, p]) => p.state === 'open').map(([r, p]) => `${r} #${p.number}`)
+      .concat((s.meta.followups || []).filter((f) => f.state === 'open').map((f) => `${f.repo} #${f.number} (follow-up)`));
+    if (openPrs.length && !opt['allow-open']) die(`open PRs: ${openPrs.join(', ')}. Merge or close them, or pass --allow-open (they stay in the history as open)`, 3);
+    const running = STAGES.filter((x) => s.stages[x] && s.stages[x].status === 'running' && !(opt['allow-open'] && x === 'feedback'));
+    const waiting = Object.entries(s.gates || {}).filter(([, g]) => g.status === 'requested').map(([n]) => `gate ${n}`);
+    if (running.length || waiting.length) die(`still in progress: ${running.concat(waiting).join(', ')}. Finish or block it first (ergon done|block)`, 3);
+    const n = s.meta.round || 1, note = typeof opt.note === 'string' ? opt.note : '';
+    const arts = path.join(runDir(key), 'artifacts'), dest = path.join(arts, `round-${n}`);
+    const moving = fs.existsSync(arts) ? fs.readdirSync(arts).filter((f) => !/^(00-ticket|01-requirements)/.test(f) && !/^round-\d+$/.test(f)) : [];
+    if (moving.some((f) => fs.existsSync(path.join(dest, f)))) die(`artifacts/round-${n} already holds files with the same names; nothing was changed`);
+    if (moving.length) { fs.mkdirSync(dest, { recursive: true }); for (const f of moving) fs.renameSync(path.join(arts, f), path.join(dest, f)); }
+    (s.meta.rounds = s.meta.rounds || []).push({ round: n, note, closed: now(), prs: s.meta.prs || {}, followups: s.meta.followups || [], branch: s.meta.branch, branches: s.meta.branches || {}, worktrees: s.meta.worktrees || {}, merged: !!s.meta.merged, repos: s.meta.repos || [] });
+    Object.assign(s.meta, { round: n + 1, prs: {}, followups: [], merged: false, worktrees: {}, branches: {} }); delete s.meta.tiers;
+    for (const x of STAGES) if (x !== 'intake' && x !== 'analyze') s.stages[x] = { status: 'pending', attempts: 0 };
+    for (const g of Object.keys(s.gates || {})) s.gates[g] = { status: 'required' };
+    overall(s); save(s);
+    event(key, `round ${n + 1} started: ${note}`);
+    console.log(`round ${n + 1} started${moving.length ? `; ${moving.length} artifact(s) moved to artifacts/round-${n}/` : ''}`);
+  },
+  // ergon set KEY title=... repos=a,b branch=... branch.REPO=... base=... drop-pr=REPO
   set(pos) {
     const [key, ...kv] = pos; const s = load(key);
     for (const pair of kv) {
@@ -385,9 +415,10 @@ const COMMANDS = {
       if (k === 'title') s.title = v;
       else if (k === 'repos') s.meta.repos = v ? v.split(',') : [];
       else if (k.startsWith('worktree.')) s.meta.worktrees[k.slice(9)] = v;
+      else if (k.startsWith('branch.')) { if (!k.slice(7)) die('branch.<repo>=<name>'); (s.meta.branches = s.meta.branches || {})[k.slice(7)] = v; }
       else if (k === 'drop-pr') { // forget a repo's PR and worktree record (scope cut); leaves the worktree dir and the PR itself alone
         if (!s.meta.prs[v] && !s.meta.worktrees[v] && !(s.meta.repos || []).includes(v)) die(`${v} is not recorded on ${key}`);
-        delete s.meta.prs[v]; delete s.meta.worktrees[v]; s.meta.repos = (s.meta.repos || []).filter((r) => r !== v);
+        delete s.meta.prs[v]; delete s.meta.worktrees[v]; if (s.meta.branches) delete s.meta.branches[v]; s.meta.repos = (s.meta.repos || []).filter((r) => r !== v);
         event(key, `dropped ${v} from the run (PR and worktree no longer tracked)`);
       }
       else s.meta[k] = v;
@@ -476,7 +507,8 @@ const COMMANDS = {
     const branch = git('rev-parse', '--abbrev-ref', 'HEAD'); if (branch === 'HEAD') die('detached HEAD: check out the ticket branch first');
     let def = ''; try { def = git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').replace(/^origin\//, ''); } catch { def = s.meta.base || 'main'; }
     if (branch === def || branch === 'main' || branch === 'master') die(`refusing to push the default branch (${branch})`, 3);
-    if (s.meta.branch && branch !== s.meta.branch) die(`worktree is on ${branch} but the run's branch is ${s.meta.branch}`, 3);
+    const want = branchOf(s, repo);
+    if (want && branch !== want) die(`worktree is on ${branch} but the branch for ${repo} is ${want}`, 3);
     if (git('status', '--porcelain', '--untracked-files=no')) die('uncommitted changes in the worktree; commit first', 3);
     const head = git('rev-parse', 'HEAD'), tested = (((s.stages.test || {}).by_repo || {})[repo] || {}).tested_sha;
     if (tested !== head) {

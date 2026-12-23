@@ -163,3 +163,65 @@ test('a state file from before the verify stage is migrated on load', () => {
   ok(ergon('progress', 'CORE-9202', 'resolve', 'x'));   // any save persists the migrated state
   assert.strictEqual(readState('CORE-9202').status, 'done'); assert.strictEqual(readState('CORE-9202').stages.verify.status, 'done');
 });
+
+test('set branch.<repo> is per repo and branch= stays the default; push checks the per-repo branch', () => {
+  ok(ergon('init', 'CORE-9300')); ok(ergon('set', 'CORE-9300', 'branch=feature/default', 'branch.a=feature/a'));
+  const m = readState('CORE-9300').meta; assert.strictEqual(m.branch, 'feature/default'); assert.deepStrictEqual(m.branches, { a: 'feature/a' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-br-')); const sh = (c, cwd) => spawnSync('bash', ['-c', c], { cwd, encoding: 'utf8' });
+  sh('git init -q --bare origin.git && git clone -q origin.git wt 2>/dev/null', dir); const wt = path.join(dir, 'wt');
+  sh('git config user.email t@t && git config user.name t && echo a>a && git add a && git commit -qm init && git branch -M main && git push -q origin main && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && git checkout -q -b feature/CORE-9301-two && echo b>b && git add b && git commit -qm work', wt);
+  ok(ergon('init', 'CORE-9301')); ok(ergon('set', 'CORE-9301', 'repos=demo', 'branch=feature/other', `worktree.demo=${wt}`));
+  fails(ergon('push', 'CORE-9301', 'demo', '--allow-untested', 'x'), /branch for demo is feature\/other/);   // the default does not match
+  ok(ergon('set', 'CORE-9301', 'branch.demo=feature/CORE-9301-two'));                                          // the per-repo branch wins
+  ok(ergon('push', 'CORE-9301', 'demo', '--allow-untested', 'x'));
+  ok(ergon('set', 'CORE-9301', 'drop-pr=demo')); assert.ok(!readState('CORE-9301').meta.branches.demo);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('round is refused with an open PR or a running stage, and --allow-open keeps the PR in the history', () => {
+  const key = 'CORE-9310'; ok(ergon('init', key)); ok(ergon('set', key, 'repos=a'));
+  ok(ergon('pr', key, 'a', 'https://github.com/o/a/pull/1', '1'));
+  fails(ergon('round', key), /open PRs: a #1/);
+  editState(key, (s) => { s.stages.intake.status = 'running'; });
+  fails(ergon('round', key, '--allow-open'), /still in progress: intake/);
+  editState(key, (s) => { s.stages.intake.status = 'done'; });
+  ok(ergon('round', key, '--allow-open', '--note', 'more'));
+  const s = readState(key); assert.strictEqual(s.meta.rounds[0].prs.a.state, 'open'); assert.deepStrictEqual(s.meta.prs, {});
+});
+
+test('round archives artifacts, resets the current round and keeps ticket and requirements; a second round increments', () => {
+  const key = 'CORE-9311'; ok(ergon('init', key, '--gates', 'plan')); ok(ergon('set', key, 'repos=a', 'branch=feature/x', 'branch.a=feature/xa'));
+  for (const n of ['00-ticket.md', '01-requirements.md', '02-scope.md', '03-plan.md', '08-resolve.md']) art(key, n, 'text for ' + n + ' padding');
+  ok(ergon('pr', key, 'a', 'https://github.com/o/a/pull/5', '5'));
+  editState(key, (s) => {
+    s.meta.worktrees.a = '/w/a'; s.meta.merged = true; s.meta.prs.a.state = 'merged'; s.meta.tiers = { stage: { status: 'verified' } };
+    for (const x of ['intake', 'analyze', 'locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve', 'verify']) s.stages[x].status = 'done';
+    s.stages.implement.by_repo = { a: { status: 'done' } }; s.stages.plan.attempts = 2; s.gates.plan.status = 'approved'; s.status = 'done';
+  });
+  ok(ergon('round', key, '--note', 'phase two'));
+  const dir = path.join(HOME, 'runs', key, 'artifacts'), s = readState(key);
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['00-ticket.md', '01-requirements.md', 'round-1']);
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'round-1')).sort(), ['02-scope.md', '03-plan.md', '08-resolve.md']);
+  assert.strictEqual(s.meta.round, 2); assert.strictEqual(s.meta.merged, false); assert.deepStrictEqual([s.meta.prs, s.meta.followups, s.meta.worktrees, s.meta.branches], [{}, [], {}, {}]);
+  assert.deepStrictEqual(s.meta.repos, ['a']); assert.ok(!s.meta.tiers);
+  const h = s.meta.rounds[0]; assert.deepStrictEqual([h.round, h.note, h.branch, h.branches, h.worktrees, h.merged, h.prs.a.number], [1, 'phase two', 'feature/x', { a: 'feature/xa' }, { a: '/w/a' }, true, 5]);
+  assert.deepStrictEqual(['intake', 'analyze'].map((x) => s.stages[x].status), ['done', 'done']);
+  for (const x of ['locate', 'plan', 'implement', 'test', 'pr', 'feedback', 'resolve', 'verify']) assert.deepStrictEqual(s.stages[x], { status: 'pending', attempts: 0 });
+  assert.strictEqual(s.gates.plan.status, 'required'); assert.strictEqual(s.status, 'running'); assert.strictEqual(s.current, 'locate');
+  assert.match(fs.readFileSync(path.join(HOME, 'runs', key, 'events.jsonl'), 'utf8'), /round 2 started: phase two/);
+  // resolve gates on the CURRENT round only: the old merged PR does not count, a new open one blocks, merging it opens the gate
+  fails(ergon('start', key, 'resolve'), /all PRs merged/);
+  art(key, '03-plan.md', 'second round plan text, long enough'); ok(ergon('round', key));
+  assert.strictEqual(readState(key).meta.round, 3); assert.strictEqual(readState(key).meta.rounds.length, 2);
+  assert.ok(fs.existsSync(path.join(dir, 'round-2', '03-plan.md')));
+  editState(key, (s) => { s.meta.merged = true; }); ok(ergon('start', key, 'resolve'));
+});
+
+test('round works on a state file with no round or rounds fields, and an open follow-up in history blocks archive', () => {
+  const key = 'CORE-9312'; ok(ergon('init', key));
+  editState(key, (s) => { delete s.meta.round; delete s.meta.rounds; delete s.meta.branches; });
+  ok(ergon('show', key)); ok(ergon('round', key));
+  assert.strictEqual(readState(key).meta.round, 2);
+  editState(key, (s) => { s.meta.rounds[0].followups = [{ repo: 'r', number: 1, state: 'open' }]; s.status = 'done'; });
+  fails(ergon('archive', key), /follow-up/);
+});
