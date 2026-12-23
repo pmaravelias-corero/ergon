@@ -10,7 +10,8 @@ const { spawnSync } = require('child_process');
 
 const BIN = path.join(__dirname, '..', 'bin', 'ergon');
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-test-'));
-const env = { ...process.env, ERGON_HOME: HOME, ERGON_SETTINGS_FILE: path.join(HOME, 'no-settings.json'), ERGON_SSH_SETUP: 'true' };
+const SETTINGS = path.join(HOME, 'settings.json'); fs.writeFileSync(SETTINGS, JSON.stringify({ github: { repos: ['demo', 'a', 'b'] } }));   // the repos these tests may work on
+const env = { ...process.env, ERGON_HOME: HOME, ERGON_SETTINGS_FILE: SETTINGS, ERGON_SSH_SETUP: 'true' };
 const ergon = (...a) => spawnSync(process.execPath, [BIN, ...a], { encoding: 'utf8', env });
 const ok = (r) => assert.strictEqual(r.status, 0, r.stderr + r.stdout);
 const fails = (r, re) => { assert.notStrictEqual(r.status, 0, 'expected a refusal'); assert.match(r.stderr + r.stdout, re); };

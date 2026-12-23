@@ -32,6 +32,12 @@ const TIER_STATUS = ['pending', 'deployed', 'verified', 'not-applicable'];
 // Stages that run once per affected repo.
 const PER_REPO = new Set(['implement', 'test', 'pr']);
 // The local stack is required unless the work falls in one of these named categories (see profiles/core.md).
+// Ergon only works on the repos in github.repos (the same list the Github and Projects tabs track). Anything else in ~/Projects is left alone.
+const allowedRepos = () => settings.effective().values.github.repos;
+function requireRepo(repo) {
+  if (!repo || allowedRepos().includes(repo)) return;
+  die(`repo "${repo}" is not tracked: Ergon only works on the repos in github.repos (allowed: ${allowedRepos().join(', ')}). Add it to github.repos in ${settings.effective().paths.settingsFile} (a user override replaces the whole list, so list every repo)`, 3);
+}
 const skipCategories = () => settings.effective().values.local_stack.skip_categories;
 const sectionBody = (text, heading) => { const i = text.indexOf(heading); if (i < 0) return null; const rest = text.slice(i + heading.length); const j = rest.search(/\n##? /); return (j < 0 ? rest : rest.slice(0, j)).trim(); };
 // Plan: per repo `<repo>: REQUIRED` or `<repo>: NOT REQUIRED: <category>` (a bare `REQUIRED` line also counts for a single repo).
@@ -281,6 +287,7 @@ const COMMANDS = {
   start(pos, opt) {
     const [key, name] = pos; const s = load(key);
     // Hard gates. These are enforced here so a prompt cannot skip them.
+    if (['implement', 'test', 'pr'].includes(name) && s.status !== 'done') requireRepo(opt.repo);
     if (name === 'implement') {
       const g = s.gates.plan;
       if (g && g.status !== 'approved') die(`plan gate is "${g.status}"; implement requires an approved plan (ergon gate ${key} plan request|resolve)`, 3);
@@ -414,6 +421,11 @@ const COMMANDS = {
     for (const pair of kv) {
       const i = pair.indexOf('='); if (i < 1) die(`bad pair: ${pair}`);
       const k = pair.slice(0, i), v = pair.slice(i + 1);
+      if (s.status !== 'done') {   // a finished run stays editable history; new work must be on a tracked repo
+        if (k === 'repos') (v ? v.split(',') : []).forEach(requireRepo);
+        else if (k.startsWith('worktree.')) requireRepo(k.slice(9));
+        else if (k.startsWith('branch.')) requireRepo(k.slice(7));
+      }
       if (k === 'title') s.title = v;
       else if (k === 'repos') s.meta.repos = v ? v.split(',') : [];
       else if (k.startsWith('worktree.')) s.meta.worktrees[k.slice(9)] = v;
@@ -483,6 +495,7 @@ const COMMANDS = {
   // already has one). It goes in meta.followups, never touches meta.prs, and works on a run that is already done.
   pr(pos, opt) {
     const [key, repo, url, number] = pos; const s = load(key);
+    requireRepo(repo);   // also for follow-ups on a finished run
     if (opt.followup) {
       const m = String(url).match(/^https?:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/(\d+)/), n = Number(number);
       const list = (s.meta.followups = s.meta.followups || []);
@@ -504,7 +517,7 @@ const COMMANDS = {
   // pass --allow-untested "why"; that is logged as an event.
   push(pos, opt) {
     const [key, repo] = pos; if (!key || !repo) die('usage: ergon push KEY REPO [--allow-untested "reason"]');
-    const s = load(key); const dir = s.meta.worktrees && s.meta.worktrees[repo]; if (!dir || !fs.existsSync(dir)) die(`no worktree recorded for ${repo} on ${key}`);
+    const s = load(key); requireRepo(repo); const dir = s.meta.worktrees && s.meta.worktrees[repo]; if (!dir || !fs.existsSync(dir)) die(`no worktree recorded for ${repo} on ${key}`);
     const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).trim();
     const branch = git('rev-parse', '--abbrev-ref', 'HEAD'); if (branch === 'HEAD') die('detached HEAD: check out the ticket branch first');
     let def = ''; try { def = git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').replace(/^origin\//, ''); } catch { def = s.meta.base || 'main'; }

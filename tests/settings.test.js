@@ -86,12 +86,12 @@ test('ergon tier and verify follow verify.tiers: a third tier can be added, one 
 });
 
 test('local-stack skip categories come from settings', () => {
-  writeUser({ local_stack: { skip_categories: ['docs-only', 'my-own'] } });
+  writeUser({ github: { repos: ['demo'] }, local_stack: { skip_categories: ['docs-only', 'my-own'] } });
   assert.strictEqual(cli('init', 'CORE-9701').status, 0); cli('set', 'CORE-9701', 'repos=demo');
   fs.mkdirSync(path.join(HOME, 'runs', 'CORE-9701', 'artifacts'), { recursive: true });
   fs.writeFileSync(path.join(HOME, 'runs', 'CORE-9701', 'artifacts', '03-plan.md'), '## Approach\nx\n## Files to change\nx\n## Local stack\ndemo: NOT REQUIRED: my-own\n## Test plan\nx\n## Risks\nx\n');
   assert.strictEqual(cli('done', 'CORE-9701', 'plan', '--artifact', '03-plan.md').status, 0);
-  writeUser({ local_stack: { skip_categories: ['docs-only'] } });
+  writeUser({ github: { repos: ['demo'] }, local_stack: { skip_categories: ['docs-only'] } });
   assert.match(cli('done', 'CORE-9701', 'plan', '--artifact', '03-plan.md').stderr, /unknown skip category/);
   fs.rmSync(userFile, { force: true });
 });
