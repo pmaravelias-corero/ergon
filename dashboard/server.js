@@ -332,6 +332,11 @@ http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === 'GET' && p === '/api/config') {
+    // Settings only, never secrets: for the GitHub token just whether one is saved and which credential is in use.
+    const e = require('../lib/settings').effective(), saved = !!github.readToken();
+    return send(res, 200, { values: e.values, sources: e.sources, issues: e.issues, descriptions: e.descriptions, paths: e.paths, secrets: { 'github-token': { configured: saved, source: saved ? 'saved' : 'gh' } } });
+  }
   if (req.method === 'GET' && p === '/api/github/prs') {
     return ghClient.get({ refresh: url.searchParams.get('refresh') === '1' }).then((d) => send(res, 200, d), (e) => { const m = github.mapError(e); send(res, 503, { error: m.message, code: m.code }); });
   }

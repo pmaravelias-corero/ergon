@@ -631,12 +631,18 @@ function renderSso() {
 }
 ssoLoad();
 // ---- github page: data comes from GET /api/github/prs (the server runs `gh`; there is no token in the browser)
+// Settings from the server (config/defaults.json plus the user's settings.json). The built-ins below are only a fallback if the request fails.
+let CFG = { values: { dashboard: { poll_seconds: 15, render_tick_seconds: 30 }, github: { age_amber_days: 7, age_red_days: 14, dependabot_badge_threshold: 5, auto_refresh_minutes: 5, sections: { to_review: { title: 'PRs to review' }, reviewed: { title: 'Already reviewed, still open' }, my_prs: { title: 'My open PRs' }, dependabot: { title: 'Dependabot' } } } }, sources: {}, issues: [], paths: {}, descriptions: {}, secrets: {} };
+async function cfgLoad() { try { CFG = await get('/api/config'); } catch { /* keep the fallback */ } }
+const gcfg = () => CFG.values.github, dcfg = () => CFG.values.dashboard;
 let ghTok = { open: false, status: null, msg: '', bad: false, busy: false, show: false };
 let ghData = null, ghErr = null, ghLoading = false, ghTimer = null, ghFlat = { review: true, dep: false }, ghOpen = new Set();
 const ghUrl = (u) => (/^https:\/\//.test(u || '') ? u : '#');
+const ghTitle = (k) => gcfg().sections[k].title;
 function ghEnter() {
   if (view !== 'github') { clearInterval(ghTimer); ghTimer = null; return; }
-  if (!ghTimer) ghTimer = setInterval(() => ghLoad(false), 5 * 60 * 1000);
+  const mins = gcfg().auto_refresh_minutes;
+  if (!ghTimer && mins > 0) ghTimer = setInterval(() => ghLoad(false), mins * 60 * 1000);
   ghLoad(false);
 }
 async function ghLoad(force) {
@@ -650,7 +656,7 @@ async function ghLoad(force) {
 }
 function ghAge(d) {
   if (!d) return '';
-  const days = Math.floor((Date.now() - new Date(d)) / 86400000), cls = days >= 14 ? 'stale' : days >= 7 ? 'old' : '';
+  const days = Math.floor((Date.now() - new Date(d)) / 86400000), cls = days >= gcfg().age_red_days ? 'stale' : days >= gcfg().age_amber_days ? 'old' : '';
   return `<span class="gh-age ${cls}">${days === 0 ? 'today' : days === 1 ? 'yesterday' : days + 'd ago'}</span>`;
 }
 function ghCheck(s) {
@@ -730,16 +736,16 @@ function renderGithub() {
   if (ghErr) body = `<div class="gh-p"><div class="gh-state err"><div style="margin-bottom:4px">${esc(ghErr)}</div><span style="color:var(--mute);font-size:12px">Fix it (or set a token with the Token button), then press Refresh.</span></div></div>`;
   else {
     const s = ghData && ghData.sections || {};
-    const mine = ghSection('mine', 'My open PRs', s.mine, { render: (x) => ghPanel('mine', 'My open PRs', x.prs.length, x.prs.length ? 'failed' : 'done', x.prs.length ? x.prs.map(ghRow).join('') : '<div class="gh-state">All clear</div>') });
-    const review = ghSection('review', 'PRs to review', s.review, { render: (x) => {
+    const mine = ghSection('mine', ghTitle('my_prs'), s.mine, { render: (x) => ghPanel('mine', ghTitle('my_prs'), x.prs.length, x.prs.length ? 'failed' : 'done', x.prs.length ? x.prs.map(ghRow).join('') : '<div class="gh-state">All clear</div>') });
+    const review = ghSection('review', ghTitle('to_review'), s.review, { render: (x) => {
       const tools = x.prs.length ? `<button id="gh-grp-review">${ghFlat.review ? 'By repo' : 'Flat'}</button>` : '';
       let inner = !x.prs.length ? '<div class="gh-state">All clear</div>' : ghFlat.review ? x.prs.map(ghRow).join('') : ghGroups(x.prs, 'review', 'PR', ghRow);
-      if ((x.reviewed || []).length) inner += `<div class="gh-sep">Already reviewed, still open (${x.reviewed.length})</div>` + x.reviewed.map(ghRow).join('');
-      return ghPanel('review', 'PRs to review', x.prs.length, x.prs.length ? 'failed' : 'done', inner, tools); } });
-    const dep = ghSection('dep', 'Dependabot', s.dependabot, { wide: true, render: (x) => {
+      if ((x.reviewed || []).length) inner += `<div class="gh-sep">${esc(ghTitle('reviewed'))} (${x.reviewed.length})</div>` + x.reviewed.map(ghRow).join('');
+      return ghPanel('review', ghTitle('to_review'), x.prs.length, x.prs.length ? 'failed' : 'done', inner, tools); } });
+    const dep = ghSection('dep', ghTitle('dependabot'), s.dependabot, { wide: true, render: (x) => {
       const n = x.prs.length, tools = n ? `<button id="gh-grp-dep">${ghFlat.dep ? 'By repo' : 'Flat'}</button>` : '';
       const inner = !n ? '<div class="gh-state">No pending bumps</div>' : ghFlat.dep ? x.prs.map(p => ghDep(p, true)).join('') : ghGroups(x.prs, 'dep', 'bump', p => ghDep(p, false));
-      return ghPanel('dep', 'Dependabot', n, n === 0 ? 'done' : n > 5 ? 'failed' : 'pending', inner, tools, true); } });
+      return ghPanel('dep', ghTitle('dependabot'), n, n === 0 ? 'done' : n > gcfg().dependabot_badge_threshold ? 'failed' : 'pending', inner, tools, true); } });
     body = `<div class="gh-grid">${mine}${review}${dep}</div>`;
   }
   bodyEl.innerHTML = body;
@@ -824,9 +830,11 @@ function renderRules() {
   document.getElementById('rl-rescan').onclick = () => { rulesData = null; loadRules(); };
 }
 window.onhashchange = applyRoute;
-applyRoute(); connect();
-setInterval(refresh, 15000);                    // safety net if the stream stalls
-setInterval(() => { lastDetail = null; lastHome = null; refresh(); }, 30000); // re-render so "synced N min ago" ticks
+cfgLoad().then(() => { lastHome = null; refresh(); }); applyRoute(); connect();
+// The poll and the re-render tick are settings (dashboard.poll_seconds, dashboard.render_tick_seconds), re-read on every round.
+const every = (secs, fn) => { const go = () => { fn(); setTimeout(go, Math.max(2, secs()) * 1000); }; setTimeout(go, Math.max(2, secs()) * 1000); };
+every(() => dcfg().poll_seconds, refresh);                       // safety net if the stream stalls
+every(() => dcfg().render_tick_seconds, () => { lastDetail = null; lastHome = null; refresh(); }); // re-render so "synced N min ago" ticks
 </script>
 </body>
 </html>

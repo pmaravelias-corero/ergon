@@ -253,3 +253,23 @@ test('the default settings reproduce the old constants: 7 repos, 60 second TTL, 
   const { gh } = fakeGh(); const p = await g.createClient({ gh }).get();
   assert.deepStrictEqual(Object.keys(p.sections).sort(), ['dependabot', 'mine', 'review']);
 });
+
+test('GET /api/config returns values, sources, issues and paths, follows edits live, and never carries a secret', async () => {
+  await withServer(async ({ home, base, call }) => {
+    const get = async () => { const r = await fetch(base + '/api/config'); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text) }; };
+    let r = await get(); assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(Object.keys(r.json).sort(), ['descriptions', 'issues', 'paths', 'secrets', 'sources', 'values']);
+    assert.strictEqual(r.json.values.github.cache_ttl_seconds, 60); assert.strictEqual(r.json.sources['github.cache_ttl_seconds'], 'default');
+    assert.deepStrictEqual(r.json.paths, { ergonHome: home, userConfigDir: path.join(home, 'config'), settingsFile: path.join(home, 'config', 'settings.json'), settingsExists: false, defaultsFile: path.join(__dirname, '..', 'config', 'defaults.json'), runsDir: path.join(home, 'runs') });
+    assert.deepStrictEqual(r.json.secrets, { 'github-token': { configured: false, source: 'gh' } });
+    await call('POST', { token: FAKE });
+    fs.writeFileSync(path.join(home, 'config', 'settings.json'), JSON.stringify({ github: { cache_ttl_seconds: 7 }, mystery: 1, token: FAKE }));
+    r = await get();
+    assert.strictEqual(r.json.values.github.cache_ttl_seconds, 7); assert.strictEqual(r.json.sources['github.cache_ttl_seconds'], 'user');   // no restart needed
+    assert.deepStrictEqual(r.json.issues.map((i) => i.path).sort(), ['mystery', 'token']);
+    assert.deepStrictEqual(r.json.secrets, { 'github-token': { configured: true, source: 'saved' } });
+    assert.ok(!r.text.includes(FAKE) && !r.text.includes('TESTTOKEN'));
+    const keys = (o, out = []) => { if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { out.push(k); keys(v, out); } return out; };
+    assert.deepStrictEqual(keys({ values: r.json.values, sources: r.json.sources, paths: r.json.paths }).filter((k) => /token|secret|password/i.test(k)), []);
+  });
+});
