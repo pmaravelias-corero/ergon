@@ -289,6 +289,10 @@ require('./jira-poller').start({ runsDir: RUNS, keyRe: KEY_RE, intervalSecs: Num
 // AWS SSO login button (lib/sso.js): the only command the dashboard runs besides `ergon archive`/`unarchive`.
 const sso = require('../lib/sso');
 
+// Github tab (lib/github.js): read-only, through the machine's `gh` login, cached for 60 seconds, one refresh at a time.
+const github = require('../lib/github');
+const ghClient = github.createClient({ gh: github.makeGh() });
+
 http.createServer((req, res) => {
   // DNS-rebinding / CSRF guard: only accept our own host and origin.
   const hostOk = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '');
@@ -306,6 +310,9 @@ http.createServer((req, res) => {
     return;
   }
   if (req.method === 'GET' && p === '/api/runs') return send(res, 200, listRuns());
+  if (req.method === 'GET' && p === '/api/github/prs') {
+    return ghClient.get({ refresh: url.searchParams.get('refresh') === '1' }).then((d) => send(res, 200, d), (e) => { const m = github.mapError(e); send(res, 503, { error: m.message, code: m.code }); });
+  }
   if (req.method === 'GET' && p === '/api/rules') { try { return send(res, 200, require('../lib/rules').collect({ root: path.resolve(__dirname, '..') })); } catch (e) { return send(res, 500, { error: String(e.message || e) }); } }
   let m;
   if (req.method === 'GET' && (m = p.match(/^\/api\/runs\/([A-Z0-9-]+)$/)) && KEY_RE.test(m[1])) {
