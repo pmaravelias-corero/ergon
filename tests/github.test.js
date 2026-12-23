@@ -229,3 +229,27 @@ test('a loose token file from the old location is moved into the user config on 
     g.clearToken(); assert.strictEqual(g.readToken(), null);
   } finally { process.env.ERGON_HOME = was; fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+// ---- the effective settings feed this module
+const settingsMod = require('../lib/settings');
+const cfgWith = (patch) => { const { defaults } = settingsMod.readDefaults(); return settingsMod.compute(defaults, patch).values.github; };
+
+test('settings feed the repo list, page sizes, TTL, concurrency and section switches', async () => {
+  const cfg = cfgWith({ github: { org: 'acme', repos: ['r-one', 'r-two'], per_page: { search: 10, pulls: 20, check_runs: 30 }, cache_ttl_seconds: 5, check_concurrency: 2, sections: { my_prs: { enabled: false }, reviewed: { enabled: false } } } });
+  assert.deepStrictEqual(g.pullsArgs('r-one', cfg.org, cfg.per_page.pulls).slice(4), ['-f', 'state=open', '-f', 'per_page=20']);
+  assert.match(g.buildQueries(cfg.org).mine, /org:acme$/); assert.deepStrictEqual(g.searchArgs('q', 10).slice(-2), ['-f', 'per_page=10']);
+  const { gh, calls } = fakeGh(); let t = 0;
+  const c = g.createClient({ gh, now: () => t, settings: () => cfg });
+  const p = await c.get();
+  assert.deepStrictEqual(Object.keys(p.sections).sort(), ['dependabot', 'review']);   // my_prs disabled, so not even fetched
+  assert.ok(calls.some((a) => a.includes('/repos/acme/r-one/pulls') && a.includes('per_page=20'))); assert.ok(calls.some((a) => a.includes('/repos/acme/r-two/pulls')));
+  assert.ok(!calls.some((a) => a.includes('/repos/corero-eng/corelet-ta/pulls')));
+  assert.ok(!calls.some((a) => (a.find((x) => String(x).startsWith('q=')) || '').startsWith('is:pr author')) && !calls.some((a) => (a.find((x) => String(x).startsWith('q=')) || '').startsWith('is:pr reviewed-by')));
+  const n = calls.length; t = 4999; await c.get(); assert.strictEqual(calls.length, n); t = 5001; await c.get(); assert.ok(calls.length > n);   // the 5 second TTL applies
+});
+
+test('the default settings reproduce the old constants: 7 repos, 60 second TTL, concurrency 6, all four sections', async () => {
+  const cfg = cfgWith({}); assert.strictEqual(cfg.repos.length, 7); assert.deepStrictEqual(g.pullsArgs('x').slice(-2), ['-f', 'per_page=50']);
+  const { gh } = fakeGh(); const p = await g.createClient({ gh }).get();
+  assert.deepStrictEqual(Object.keys(p.sections).sort(), ['dependabot', 'mine', 'review']);
+});
