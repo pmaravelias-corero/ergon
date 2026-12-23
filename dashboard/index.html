@@ -166,13 +166,35 @@
   .rl-d .rl-meta { margin-top:8px; font-size:11px; color:var(--mute); display:flex; gap:12px; flex-wrap:wrap; } .rl-d .rl-meta code { font-size:11px; }
   .rl-issue { color:var(--failed); font-size:12px; margin-top:4px; }
   .rl-pr { padding:6px 14px; border-bottom:1px solid var(--line); font-size:12px; color:var(--mute); } .rl-pr:last-child { border-bottom:0; } .rl-pr .loc { font-family:ui-monospace,monospace; opacity:.8; margin-right:8px; }
+  /* github page: three read-only PR panels (see lib/github.js) */
+  .gh-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:start; } .gh-grid .wide { grid-column:1 / -1; }
+  @media (max-width:1000px) { .gh-grid { grid-template-columns:1fr; } }
+  .gh-p { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .gh-h { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line); } .gh-h b { font-size:14px; }
+  .gh-h .r { display:flex; align-items:center; gap:8px; } .gh-h button { font-size:12px; padding:3px 10px; }
+  .gh-state { padding:26px 14px; text-align:center; color:var(--mute); } .gh-state.err { color:var(--failed); }
+  .gh-spin { width:18px; height:18px; border:2px solid var(--line); border-top-color:var(--running); border-radius:50%; animation:ghspin .7s linear infinite; margin:0 auto 8px; } @keyframes ghspin { to { transform:rotate(360deg); } }
+  .gh-row { display:flex; align-items:flex-start; gap:10px; padding:9px 14px; border-bottom:1px solid var(--line); } .gh-row:last-child { border-bottom:0; } .gh-row:hover { background:var(--bg); }
+  .gh-av { width:24px; height:24px; border-radius:50%; flex:none; background:var(--line); object-fit:cover; }
+  .gh-b { flex:1; min-width:0; } .gh-t { display:block; color:var(--ink); text-decoration:none; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .gh-t:hover { color:var(--running); }
+  .gh-m { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; margin-top:2px; font-size:11px; color:var(--mute); }
+  .gh-repo { font:11px ui-monospace,monospace; color:var(--running); border:1px solid var(--line); border-radius:6px; padding:0 6px; }
+  .gh-age.old { color:var(--blocked); } .gh-age.stale { color:var(--failed); }
+  .gh-lbl { display:inline-block; font-size:10px; border:1px solid; border-radius:99px; padding:0 7px; margin:4px 4px 0 0; }
+  .gh-ck { flex:none; font-weight:700; line-height:1.4; } .gh-ck.success { color:var(--done); } .gh-ck.failure { color:var(--failed); } .gh-ck.pending { color:var(--blocked); } .gh-ck.none { color:var(--pending); }
+  .gh-sep { display:flex; align-items:center; gap:8px; margin:0; padding:8px 14px; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); border-top:1px solid var(--line); border-bottom:1px solid var(--line); background:var(--bg); }
+  .gh-dep { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 14px 6px 28px; border-top:1px solid var(--line); font-size:12px; } .gh-dep:hover { background:var(--bg); }
+  .gh-dep code, .gh-bump { font:12px ui-monospace,monospace; } .gh-bump { color:var(--mute); } .gh-bump .n { color:var(--done); }
+  .gh-link { color:var(--mute); text-decoration:none; font-size:11px; border:1px solid var(--line); border-radius:6px; padding:0 6px; } .gh-link:hover { color:var(--running); border-color:var(--running); }
+  .gh-g { background:none; border:0; border-radius:0; margin:0; border-bottom:1px solid var(--line); } .gh-g:last-child { border-bottom:0; } .gh-g .rl-gb { padding:0; }
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a><a id="nav-github" href="#/github">Github</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
 <main>
   <section id="home" class="home"></section>
   <section id="rulesview" hidden></section>
+  <section id="githubview" hidden></section>
   <section id="runsview" hidden>
     <div id="list" class="bar"></div>
     <section id="detail"></section>
@@ -249,7 +271,7 @@ function pipe(s, labels) {
 // ---- routing: #/ is Home, #/runs[/KEY] is the run view
 let view = 'home', allRuns = [];
 const KEYRE = /^[A-Z][A-Z0-9]+-\d+$/;
-const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : 'home', key: KEYRE.test(k || '') ? k : null }; };
+const route = () => { const [v, k] = location.hash.replace(/^#\/?/, '').split('/'); return { view: v === 'runs' ? 'runs' : v === 'rules' ? 'rules' : v === 'github' ? 'github' : 'home', key: KEYRE.test(k || '') ? k : null }; };
 const ACTIVE = new Set(['running', 'waiting', 'blocked', 'pending']);
 const allFollowups = (r) => (r.meta?.followups || []).concat(...(r.meta?.rounds || []).map(x => x.followups || []));
 const openFollowups = (r) => allFollowups(r).filter(f => f.state === 'open');
@@ -259,8 +281,9 @@ function resetRunState() { art = null; lastDetail = null; lastAct = null; lastLi
 function applyRoute() {
   const r = route(); view = r.view;
   if (view === 'runs') { if (r.key !== sel) { sel = r.key; resetRunState(); } } else { sel = null; curDetail = null; lastHome = null; }
-  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules';
-  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : '';
+  document.getElementById('home').hidden = view !== 'home'; document.getElementById('runsview').hidden = view !== 'runs'; document.getElementById('rulesview').hidden = view !== 'rules'; document.getElementById('githubview').hidden = view !== 'github';
+  document.getElementById('nav-home').className = view === 'home' ? 'on' : ''; document.getElementById('nav-runs').className = view === 'runs' ? 'on' : ''; document.getElementById('nav-rules').className = view === 'rules' ? 'on' : ''; document.getElementById('nav-github').className = view === 'github' ? 'on' : '';
+  ghEnter();
   setStamp(); refresh();
 }
 
@@ -316,7 +339,7 @@ const START = `
       <tr><td><code>ergon pr KEY REPO URL N --followup</code></td><td>record a follow-up PR on a run, even a finished one</td></tr>
       <tr><td><code>ergon followups KEY --refresh</code></td><td>update follow-up PR states from GitHub</td></tr>
     </table>
-    <p style="margin-top:12px">Pages: <b>Home</b> (this page, what needs you) and <b>Runs</b> (full detail of one run, with History for finished ones).</p>
+    <p style="margin-top:12px">Pages: <b>Home</b> (this page, what needs you), <b>Runs</b> (full detail of one run, with History for finished ones), <b>Rules</b> and <b>Github</b> (your PRs to review, your open PRs and Dependabot bumps, read-only through your <code>gh</code> login).</p>
   </div>
 </div>`;
 let lastHome = null;
@@ -529,6 +552,7 @@ async function gate(name, decision) {
 async function refresh() {
   try {
     const runs = await get('/api/runs'); allRuns = runs;
+    if (view === 'github') { setStamp(); return; }   // GitHub is fetched on entry, on Refresh and every 5 minutes, never from this poll
     if (view === 'rules') { if (!rulesData) await loadRules(); setStamp(); return; }
     if (view === 'home') { await renderHome(runs); setStamp(); return; }
     if (!sel) {
@@ -600,6 +624,86 @@ function renderSso() {
   el.querySelectorAll('[data-copycode]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copycode); const o = b.textContent; b.textContent = 'Copied'; setTimeout(() => b.textContent = o, 1200); });
 }
 ssoLoad();
+// ---- github page: data comes from GET /api/github/prs (the server runs `gh`; there is no token in the browser)
+let ghData = null, ghErr = null, ghLoading = false, ghTimer = null, ghFlat = { review: true, dep: false }, ghOpen = new Set();
+const ghUrl = (u) => (/^https:\/\//.test(u || '') ? u : '#');
+function ghEnter() {
+  if (view !== 'github') { clearInterval(ghTimer); ghTimer = null; return; }
+  if (!ghTimer) ghTimer = setInterval(() => ghLoad(false), 5 * 60 * 1000);
+  ghLoad(false);
+}
+async function ghLoad(force) {
+  if (ghLoading) return;
+  ghLoading = true; ghErr = null; renderGithub();
+  try {
+    const r = await fetch('/api/github/prs' + (force ? '?refresh=1' : '')); const j = await r.json().catch(() => ({}));
+    if (r.ok) ghData = j; else { ghErr = j.error || ('HTTP ' + r.status); ghData = null; }
+  } catch { ghErr = 'Could not reach the dashboard server'; ghData = null; }
+  ghLoading = false; renderGithub();
+}
+function ghAge(d) {
+  if (!d) return '';
+  const days = Math.floor((Date.now() - new Date(d)) / 86400000), cls = days >= 14 ? 'stale' : days >= 7 ? 'old' : '';
+  return `<span class="gh-age ${cls}">${days === 0 ? 'today' : days === 1 ? 'yesterday' : days + 'd ago'}</span>`;
+}
+function ghCheck(s) {
+  const m = { success: ['\u2713', 'All checks passed'], failure: ['\u2717', 'Checks failing'], pending: ['\u25CF', 'Checks running'] }[s];
+  return m ? `<span class="gh-ck ${s}" title="${m[1]}">${m[0]}</span>` : '<span class="gh-ck none" title="No checks">\u25CB</span>';
+}
+function ghLabel(l) { const c = l.color ? '#' + l.color : 'var(--mute)'; return `<span class="gh-lbl" style="color:${c};border-color:color-mix(in srgb, ${c} 40%, transparent);background:color-mix(in srgb, ${c} 12%, transparent)">${esc(l.name)}</span>`; }
+function ghRow(p) {
+  return `<div class="gh-row">${p.avatar && /^https:\/\//.test(p.avatar) ? `<img class="gh-av" src="${esc(p.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="gh-av"></span>'}
+    <div class="gh-b"><a class="gh-t" href="${esc(ghUrl(p.url))}" target="_blank" rel="noopener" title="${esc(p.title)}">${esc(p.title)}</a>
+      <div class="gh-m"><span class="gh-repo">${esc(p.repo)}</span><span>#${esc(p.number)}</span><span>by ${esc(p.author)}</span>${ghAge(p.created)}${p.draft ? '<span class="badge s-pending">draft</span>' : ''}</div>
+      ${(p.labels || []).length ? `<div>${p.labels.map(ghLabel).join('')}</div>` : ''}</div>${ghCheck(p.checks)}</div>`;
+}
+function ghDep(p, flat) {
+  const b = p.bump || {};
+  return `<div class="gh-dep"><code>${esc(b.name || p.title)}</code><span style="display:flex;align-items:center;gap:10px">
+    ${b.from ? `<span class="gh-bump">${esc(b.from)} \u2192 <span class="n">${esc(b.to)}</span></span>` : ''}${flat ? `<span class="gh-repo">${esc(p.repo)}</span>` : ''}
+    <a class="gh-link" href="${esc(ghUrl(p.url))}" target="_blank" rel="noopener">#${esc(p.number)}</a></span></div>`;
+}
+function ghGroups(prs, id, unit, rowFn) {
+  const by = new Map(); prs.forEach(p => { if (!by.has(p.repo)) by.set(p.repo, []); by.get(p.repo).push(p); });
+  return [...by].map(([repo, items]) => { const gid = id + ':' + repo;
+    return `<details class="rl-g gh-g" data-gid="${esc(gid)}"${ghOpen.has(gid) ? ' open' : ''}><summary><span class="rl-gt gh-repo">${esc(repo)}</span><span class="rl-gs"></span><span class="rl-gc">${items.length} ${unit}${items.length > 1 ? 's' : ''}</span></summary><div class="rl-gb">${items.map(rowFn).join('')}</div></details>`; }).join('');
+}
+function ghPanel(id, title, count, tone, body, tools, wide) {
+  return `<div class="gh-p${wide ? ' wide' : ''}" id="gh-${id}"><div class="gh-h"><b>${esc(title)}</b><span class="r">${tools || ''}<span class="badge s-${tone}">${count}</span></span></div>${body}</div>`;
+}
+function ghSection(id, title, sec, opts) {
+  if (ghLoading && !ghData) return `<div class="gh-p${opts.wide ? ' wide' : ''}"><div class="gh-h"><b>${esc(title)}</b></div><div class="gh-state"><div class="gh-spin"></div>Loading\u2026</div></div>`;
+  if (!sec) return '';
+  if (sec.error) return `<div class="gh-p${opts.wide ? ' wide' : ''}"><div class="gh-h"><b>${esc(title)}</b></div><div class="gh-state err">${esc(sec.error)}</div></div>`;
+  return opts.render(sec);
+}
+function renderGithub() {
+  const el = document.getElementById('githubview'); if (!el) return;
+  const sig = JSON.stringify([ghData && ghData.fetchedAt, ghErr, ghLoading, ghFlat]);
+  if (el.dataset.sig === sig) return; el.dataset.sig = sig;
+  const head = `<div class="bar"><span><b>Github</b> <span style="color:var(--mute);font-size:12px">${ghData ? 'signed in as ' + esc(ghData.user) + ' \u00b7 refreshed ' + esc(new Date(ghData.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) + ' \u00b7 read-only' : 'read-only, through your gh login'}</span></span>
+    <span style="margin-left:auto"></span><button id="gh-refresh"${ghLoading ? ' disabled' : ''}>${ghLoading ? 'Loading\u2026' : 'Refresh'}</button></div>`;
+  let body;
+  if (ghErr) body = `<div class="gh-p"><div class="gh-state err"><div style="margin-bottom:4px">${esc(ghErr)}</div><span style="color:var(--mute);font-size:12px">Fix it, then press Refresh.</span></div></div>`;
+  else {
+    const s = ghData && ghData.sections || {};
+    const mine = ghSection('mine', 'My open PRs', s.mine, { render: (x) => ghPanel('mine', 'My open PRs', x.prs.length, x.prs.length ? 'failed' : 'done', x.prs.length ? x.prs.map(ghRow).join('') : '<div class="gh-state">All clear</div>') });
+    const review = ghSection('review', 'PRs to review', s.review, { render: (x) => {
+      const tools = x.prs.length ? `<button id="gh-grp-review">${ghFlat.review ? 'By repo' : 'Flat'}</button>` : '';
+      let inner = !x.prs.length ? '<div class="gh-state">All clear</div>' : ghFlat.review ? x.prs.map(ghRow).join('') : ghGroups(x.prs, 'review', 'PR', ghRow);
+      if ((x.reviewed || []).length) inner += `<div class="gh-sep">Already reviewed, still open (${x.reviewed.length})</div>` + x.reviewed.map(ghRow).join('');
+      return ghPanel('review', 'PRs to review', x.prs.length, x.prs.length ? 'failed' : 'done', inner, tools); } });
+    const dep = ghSection('dep', 'Dependabot', s.dependabot, { wide: true, render: (x) => {
+      const n = x.prs.length, tools = n ? `<button id="gh-grp-dep">${ghFlat.dep ? 'By repo' : 'Flat'}</button>` : '';
+      const inner = !n ? '<div class="gh-state">No pending bumps</div>' : ghFlat.dep ? x.prs.map(p => ghDep(p, true)).join('') : ghGroups(x.prs, 'dep', 'bump', p => ghDep(p, false));
+      return ghPanel('dep', 'Dependabot', n, n === 0 ? 'done' : n > 5 ? 'failed' : 'pending', inner, tools, true); } });
+    body = `<div class="gh-grid">${mine}${review}${dep}</div>`;
+  }
+  el.innerHTML = head + body;
+  const rb = document.getElementById('gh-refresh'); if (rb) rb.onclick = () => ghLoad(true);
+  [['review', 'gh-grp-review'], ['dep', 'gh-grp-dep']].forEach(([k, id]) => { const b = document.getElementById(id); if (b) b.onclick = () => { ghFlat[k] = !ghFlat[k]; renderGithub(); }; });
+  el.querySelectorAll('details[data-gid]').forEach(d => d.addEventListener('toggle', () => { d.open ? ghOpen.add(d.dataset.gid) : ghOpen.delete(d.dataset.gid); }));
+}
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };
 const mdLite = (s) => String(s || '').split(/\n\s*\n/).map(p => '<p>' + esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>') + '</p>').join('');
