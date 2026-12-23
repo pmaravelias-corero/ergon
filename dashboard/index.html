@@ -217,6 +217,12 @@
   .cf-unit { color:var(--mute); font-size:11px; margin-left:3px; }
   .cf-gap { height:14px; }
   /* projects page: status of the tracked clones */
+  .sy { margin:0 0 12px; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:#0d1117; color:#d6dde6; }
+  .sy-h { display:flex; align-items:center; gap:8px; padding:7px 12px; background:#161b22; border-bottom:1px solid #2a313c; font-size:12px; } .sy-h b { color:#e6edf3; } .sy-h .st { color:#8b949e; } .sy-h button { font-size:12px; }
+  .sy-log { margin:0; padding:10px 12px; max-height:380px; min-height:80px; overflow:auto; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap; word-break:break-word; }
+  .sy-log .ok { color:#3fb950; } .sy-log .warn { color:#d29922; } .sy-log .err { color:#f85149; } .sy-log .info { color:#58a6ff; } .sy-log .head { color:#e6edf3; font-weight:700; display:block; margin-top:6px; }
+  .sy-pr { padding:10px 12px; background:#3a2d0a; border-top:1px solid #6b5313; color:#f0d48a; font-size:13px; } .sy-pr .q { margin-bottom:8px; } .sy-pr button { margin-right:8px; font-size:12px; } .sy-pr button.dng { border-color:var(--failed); color:var(--failed); }
+  button.sy-btn { border-color:var(--blocked); color:var(--blocked); background:transparent; } button.sy-btn:disabled { opacity:.45; }
   .pj-tbl { width:100%; border-collapse:collapse; font-size:13px; } .pj-tbl th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600; padding:8px 12px; border-bottom:1px solid var(--line); white-space:nowrap; }
   .pj-tbl td { padding:8px 12px; border-top:1px solid var(--line); vertical-align:top; } .pj-tbl tr:first-child td { border-top:0; } .pj-tbl tr.nc td { color:var(--mute); }
   .pj-tbl .name { font:600 13px ui-monospace,monospace; } .pj-tbl .sub { font-size:11px; color:var(--mute); margin-top:2px; }
@@ -838,11 +844,11 @@ async function cfgPage(reload) {
   document.getElementById('cf-reload').onclick = () => cfgPage(true);
 }
 // ---- projects page: read-only status of the clones of github.repos (GET /api/projects); "Fetch all" only updates remote-tracking refs
-let pj = { data: null, err: null, loading: false, fetching: false, results: {}, timer: null };
+let pj = { data: null, err: null, loading: false, fetching: false, results: {}, timer: null, sync: null, syncBusy: false, syncEl: null, syncN: 0, syncT: null, syncStick: true };
 function pjEnter() {
   if (view !== 'projects') { clearInterval(pj.timer); pj.timer = null; return; }
   if (!pj.timer) pj.timer = setInterval(() => pjLoad(false), 5 * 60 * 1000);
-  pjLoad(false);
+  pjLoad(false); pjSyncAttach();
 }
 async function pjLoad(force) {
   if (pj.loading) return;
@@ -858,6 +864,56 @@ async function pjFetchAll() {
     pj.results = r.ok ? Object.fromEntries((j.results || []).map(x => [x.repo, x])) : {}; if (!r.ok) pj.err = j.error || ('HTTP ' + r.status); }
   catch { pj.err = 'Could not reach the dashboard server'; }
   pj.fetching = false; await pjLoad(true);
+}
+// Sync all: starts the server job (what core-sync-projects does), shows its log live, answers its questions. The log lives in a node that
+// survives re-renders; polling appends only the new lines.
+const syJson = async (path, body) => { const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { ok: r.ok, j: await r.json().catch(() => ({})) }; };
+function syEl() {
+  if (pj.syncEl) return pj.syncEl;
+  const e = document.createElement('div'); e.className = 'sy';
+  e.innerHTML = '<div class="sy-h"><b>Sync all</b><span class="st"></span><span style="margin-left:auto"></span><button class="sy-copy">Copy log</button><button class="sy-cancel">Cancel sync</button><button class="sy-close">Close</button></div><pre class="sy-log"></pre><div class="sy-pr" hidden></div>';
+  e.querySelector('.sy-copy').onclick = () => { const b = e.querySelector('.sy-copy'); navigator.clipboard.writeText(e.querySelector('.sy-log').innerText).then(() => { b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy log', 1200); }, () => {}); };
+  e.querySelector('.sy-cancel').onclick = async () => { if (pj.sync && confirm('Cancel the sync? It stops after the current git command and the remaining repos are skipped.')) await syJson('/api/projects/sync/cancel', { id: pj.sync.id }); };
+  e.querySelector('.sy-close').onclick = () => { pj.sync = null; pj.syncEl = null; pj.syncN = 0; renderProjects(); };
+  return (pj.syncEl = e);
+}
+function syApply(s) {
+  const e = syEl(), log = e.querySelector('.sy-log'), atEnd = !pj.syncN || log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+  if (pj.sync && pj.sync.id !== s.id) { log.textContent = ''; pj.syncN = 0; }
+  const wasBusy = pj.syncBusy; pj.sync = s;
+  for (const l of s.lines || []) { const sp = document.createElement('span'); sp.className = l.level; sp.textContent = l.text + '\n'; log.appendChild(sp); }
+  pj.syncN = s.total; pj.syncStick = atEnd;
+  if (atEnd) log.scrollTop = log.scrollHeight;
+  const active = s.state === 'running' || s.state === 'waiting';
+  e.querySelector('.st').textContent = active ? (s.state === 'waiting' ? 'waiting for your answer' : 'running\u2026') : s.state === 'cancelled' ? 'cancelled' : 'finished';
+  e.querySelector('.sy-cancel').hidden = !active; e.querySelector('.sy-close').hidden = active;
+  const pr = e.querySelector('.sy-pr');
+  if (s.prompt) {
+    pr.hidden = false; pr.innerHTML = '<div class="q"></div>' + s.prompt.options.map((o, i) => `<button data-k="${esc(o.key)}" class="${o.key === 'discard' || o.key === 'reset' ? 'dng' : ''}">${esc(o.label)}</button>`).join('');
+    pr.querySelector('.q').textContent = s.prompt.question;
+    pr.querySelectorAll('button').forEach(b => b.onclick = async () => { pr.querySelectorAll('button').forEach(x => x.disabled = true); await syJson('/api/projects/sync/answer', { id: s.id, key: b.dataset.k }); });
+  } else { pr.hidden = true; pr.innerHTML = ''; }
+  pj.syncBusy = active;
+  if (active !== wasBusy || !e.isConnected) { renderProjects(); if (wasBusy && !active) pjLoad(true); }
+}
+async function syPoll() {
+  clearTimeout(pj.syncT); pj.syncT = null;
+  if (view !== 'projects') return;
+  try { const r = await fetch('/api/projects/sync?since=' + pj.syncN); if (r.ok) syApply(await r.json()); } catch {}
+  if (pj.syncBusy) pj.syncT = setTimeout(syPoll, 600);
+}
+async function pjSyncAttach() {
+  if (pj.syncBusy || pj.sync) return;
+  try { const r = await fetch('/api/projects/sync?since=0'); const s = r.ok ? await r.json() : null; if (s && s.state !== 'idle') { pj.syncN = 0; syApply(s); if (pj.syncBusy) syPoll(); } } catch {}
+}
+async function pjSyncAll() {
+  if (pj.syncBusy || pj.fetching) return;
+  const n = pj.data ? pj.data.repos.length : ((CFG.values.github || {}).repos || []).length;
+  if (!confirm(`Sync all ${n} tracked repos? For each: fetch, check out the default branch, hard reset it to origin, and prune merged and gone local branches. Uncommitted changes and unpushed commits will be asked about first.`)) return;
+  const { ok, j } = await syJson('/api/projects/sync', { confirm: 'sync' });
+  if (!ok) { pj.err = j.error || 'could not start the sync'; renderProjects(); return; }
+  pj.err = null; if (pj.syncEl) { pj.syncEl.querySelector('.sy-log').textContent = ''; } pj.syncN = 0; pj.sync = null;
+  await syPoll();
 }
 const pjAge = (iso) => { if (!iso) return null; const h = (Date.now() - new Date(iso)) / 3600000; return h < 1 ? Math.max(1, Math.round(h * 60)) + 'm ago' : h < 48 ? Math.round(h) + 'h ago' : Math.round(h / 24) + 'd ago'; };
 const pjChip = (txt, cls, tip) => `<span class="pj-c ${cls || ''}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(txt)}</span>`;
@@ -889,13 +945,16 @@ function renderProjects() {
   const d = pj.data, att = d ? d.repos.filter(pjAttention).length : 0, bad = d ? Object.values(pj.results).filter(x => !x.ok).length : 0;
   const head = `<div class="bar"><span><b>Projects</b> <span style="color:var(--mute);font-size:12px">${d ? 'root: ' + esc(d.root) : 'tracked clones'}</span></span>
     ${d ? `<span class="badge s-${att ? 'blocked' : 'done'}" title="Repos that are off the default branch, have changes, are behind origin or have a stale fetch">${att} need${att === 1 ? 's' : ''} attention</span>` : ''}${bad ? `<span class="badge s-failed">${bad} fetch error${bad > 1 ? 's' : ''}</span>` : ''}
-    <span style="margin-left:auto"></span><button id="pj-fetch"${pj.fetching || pj.loading ? ' disabled' : ''} title="git fetch --prune origin in every cloned tracked repo; never touches your working tree">${pj.fetching ? '<span class="gh-spin" style="display:inline-block;width:10px;height:10px;margin:0 6px 0 0;vertical-align:-1px"></span>Fetching\u2026' : 'Fetch all'}</button><button id="pj-refresh"${pj.loading || pj.fetching ? ' disabled' : ''}>${pj.loading ? 'Loading\u2026' : 'Refresh'}</button></div>`;
+    <span style="margin-left:auto"></span><button id="pj-sync" class="sy-btn"${pj.fetching || pj.loading || pj.syncBusy ? ' disabled' : ''} title="Like core-sync-projects: fetch, check out the default branch, hard reset to origin, prune merged and gone branches. Asks before discarding anything.">Sync all</button><button id="pj-fetch"${pj.fetching || pj.loading || pj.syncBusy ? ' disabled' : ''} title="git fetch --prune origin in every cloned tracked repo; never touches your working tree">${pj.fetching ? '<span class="gh-spin" style="display:inline-block;width:10px;height:10px;margin:0 6px 0 0;vertical-align:-1px"></span>Fetching\u2026' : 'Fetch all'}</button><button id="pj-refresh"${pj.loading || pj.fetching || pj.syncBusy ? ' disabled' : ''}>${pj.loading ? 'Loading\u2026' : 'Refresh'}</button></div>`;
   let body;
   if (pj.err && !d) body = `<div class="gh-p"><div class="gh-state err">${esc(pj.err)}</div></div>`;
   else if (!d) body = '<div class="gh-p"><div class="gh-state"><div class="gh-spin"></div>Reading the clones\u2026</div></div>';
   else body = (pj.err ? `<div class="mismatch">${esc(pj.err)}</div>` : '') + `<div class="gh-p pj-wrap"><table class="pj-tbl"><thead><tr><th>Repo</th><th>Branch</th><th>Changes</th><th>vs origin</th><th>Local branches</th><th>Last fetch</th><th>Last commit</th><th>Ergon runs</th></tr></thead><tbody>${d.repos.map(pjRow).join('')}</tbody></table></div>`;
-  el.innerHTML = head + body + `<p class="none" style="margin-top:12px">Tracks <code>github.repos</code> from the settings. Ergon only works on these repos. Fetch all only updates remote-tracking refs. For a hard reset to main use the core-sync-projects shell script.</p>`;
-  document.getElementById('pj-refresh').onclick = () => pjLoad(true); document.getElementById('pj-fetch').onclick = pjFetchAll;
+  const keep = pj.syncEl ? pj.syncEl.querySelector('.sy-log').scrollTop : 0;
+  el.innerHTML = head + '<div id="pj-syncslot"></div>' + body + `<p class="none" style="margin-top:12px">Tracks <code>github.repos</code> from the settings. Ergon only works on these repos. Fetch all only updates remote-tracking refs. Sync all does what core-sync-projects does for the tracked repos.</p>`;
+  if (pj.sync && pj.syncEl) document.getElementById('pj-syncslot').appendChild(pj.syncEl);
+  if (pj.syncEl) { const lg = pj.syncEl.querySelector('.sy-log'); lg.scrollTop = pj.syncStick ? lg.scrollHeight : keep; }
+  document.getElementById('pj-refresh').onclick = () => pjLoad(true); document.getElementById('pj-fetch').onclick = pjFetchAll; document.getElementById('pj-sync').onclick = pjSyncAll;
 }
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };
