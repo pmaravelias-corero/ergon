@@ -123,3 +123,39 @@ test('createJob: prompt, answer with a bad key refused, cancel while waiting', a
   assert.strictEqual(job.cancel(), true); await job.run;
   assert.strictEqual(job.state, 'cancelled'); assert.deepStrictEqual(job.summary.skipped, [c.name]); assert.ok(job.finishedAt);
 });
+
+test('endpoints: confirm required, guards, one job at a time, Fetch all excluded while running, answers by id, repos only from settings', async () => {
+  const { spawn } = require('child_process');
+  const dirty = mk(); sh(dirty.dir, 'echo m>>a');
+  const home = fs.mkdtempSync(path.join(T, 'srvhome-')), settings = path.join(home, 'settings.json');
+  fs.writeFileSync(settings, JSON.stringify({ github: { repos: [dirty.name, 'gone-missing'] }, projects: { root: ROOT } }));
+  const port = 3957, base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'dashboard', 'server.js')], { env: { ...process.env, ERGON_HOME: home, ERGON_SETTINGS_FILE: settings, PORT: String(port), ERGON_PR_POLL_SEC: '0', ERGON_ARCHIVE_DAYS: '0', ERGON_TEST_SECRET: 'sekret-value-123' }, stdio: 'ignore' });
+  const J = { 'Content-Type': 'application/json' };
+  const post = (p, body, headers = J) => fetch(base + p, { method: 'POST', headers, body: JSON.stringify(body) });
+  const get = async (q = '') => (await fetch(base + '/api/projects/sync' + q)).json();
+  const until = async (f) => { for (let i = 0; i < 100; i++) { const s = await get(); if (f(s)) return s; await new Promise((r) => setTimeout(r, 100)); } throw new Error('timeout'); };
+  try {
+    let up = false; for (let i = 0; i < 60 && !up; i++) { try { await fetch(base + '/api/projects'); up = true; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    assert.ok(up);
+    assert.strictEqual((await get()).state, 'idle');
+    assert.strictEqual((await post('/api/projects/sync', { confirm: 'sync' }, { 'Content-Type': 'application/json', Origin: 'http://evil.example' })).status, 403);
+    assert.strictEqual((await post('/api/projects/sync', { confirm: 'sync' }, { 'Content-Type': 'text/plain' })).status, 415);
+    assert.strictEqual((await post('/api/projects/sync', {})).status, 400);
+    assert.strictEqual((await post('/api/projects/sync', { confirm: 'sync', repos: ['/etc'] })).status, 200); // extra fields are ignored
+    const w = await until((s) => s.state === 'waiting');
+    assert.strictEqual(w.prompt.repo, dirty.name); assert.deepStrictEqual(w.prompt.options.map((o) => o.key), ['stash', 'discard', 'skip']);
+    assert.strictEqual((await post('/api/projects/sync', { confirm: 'sync' })).status, 409);
+    assert.strictEqual((await post('/api/projects/fetch', {})).status, 409);
+    assert.strictEqual((await post('/api/projects/sync/answer', { id: 'wrong', key: 'skip' })).status, 400);
+    assert.strictEqual((await post('/api/projects/sync/answer', { id: w.id, key: 'rm-rf' })).status, 409);
+    assert.strictEqual((await post('/api/projects/sync/answer', { id: w.id, key: 'discard' })).status, 200);
+    const d = await until((s) => s.state === 'done');
+    assert.deepStrictEqual(d.summary, { ok: [dirty.name], skipped: ['gone-missing'], failed: [] });
+    const since = await get(`?since=${d.total - 2}`); assert.strictEqual(since.lines.length, 2);
+    const all = JSON.stringify(d.lines); assert.ok(!all.includes('sekret-value-123')); assert.ok(!all.includes('/etc'));
+    assert.strictEqual(head(dirty.dir), originHead(dirty.name));
+    assert.strictEqual((await post('/api/projects/fetch', {})).status, 200); // free again
+    assert.strictEqual((await post('/api/projects/sync/cancel', { id: d.id })).status, 409);
+  } finally { child.kill(); }
+});

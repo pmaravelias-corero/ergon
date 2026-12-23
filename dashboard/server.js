@@ -291,6 +291,29 @@ const sso = require('../lib/sso');
 
 // Projects tab (lib/projects.js): read-only status of the tracked clones, plus `git fetch --prune origin` (remote-tracking refs only).
 const projects = require('../lib/projects').createProjects({ ergonHome: HOME });
+// Sync all (lib/sync.js): what core-sync-projects does, for the tracked repos only (names come from the settings, never from the client).
+// One job at a time, kept in memory until the next run, never written to disk. Mutually exclusive with Fetch all.
+const syncLib = require('../lib/sync');
+let syncJob = null;
+const syncBusy = () => !!syncJob && (syncJob.state === 'running' || syncJob.state === 'waiting');
+const SYNC_PROMPT_MS = Number(process.env.ERGON_SYNC_PROMPT_SEC || 600) * 1000;
+function guardPost(req, res) {
+  const origin = req.headers.origin;
+  if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) { send(res, 403, { error: 'bad origin' }); return false; }
+  if (!/application\/json/.test(req.headers['content-type'] || '')) { send(res, 415, { error: 'json only' }); return false; }
+  return true;
+}
+function readBody(req, cb) {
+  let body = '';
+  req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
+  req.on('end', () => { let j = null; try { j = JSON.parse(body || '{}'); } catch {} cb(j); });
+}
+function syncView(since) {
+  const j = syncJob;
+  if (!j) return { id: null, state: 'idle', startedAt: null, finishedAt: null, lines: [], total: 0, prompt: null, summary: null };
+  const total = j.dropped + j.lines.length, from = Math.max(0, since - j.dropped);
+  return { id: j.id, state: j.state, startedAt: j.startedAt, finishedAt: j.finishedAt, lines: j.lines.slice(from), from: j.dropped + from, total, prompt: j.prompt, summary: j.summary };
+}
 
 // Github tab (lib/github.js): read-only, through the machine's `gh` login, cached for 60 seconds, one refresh at a time.
 const github = require('../lib/github');
@@ -336,10 +359,29 @@ http.createServer((req, res) => {
     return;
   }
   if (req.method === 'GET' && p === '/api/projects') return projects.get({ refresh: url.searchParams.get('refresh') === '1' }).then((d) => send(res, 200, d), () => send(res, 500, { error: 'could not read the projects' }));
+  if (req.method === 'GET' && p === '/api/projects/sync') return send(res, 200, syncView(Math.max(0, Number(url.searchParams.get('since')) || 0)));
+  if (req.method === 'POST' && p === '/api/projects/sync') {
+    if (!guardPost(req, res)) return;
+    return readBody(req, (j) => {
+      if (!j || j.confirm !== 'sync') return send(res, 400, { error: 'send {"confirm":"sync"}' });
+      if (syncBusy()) return send(res, 409, { error: 'a sync is already running' });
+      if (projects.isFetching()) return send(res, 409, { error: 'Fetch all is running, wait for it to finish' });
+      syncJob = syncLib.createJob({ repos: syncLib.reposFromSettings(), promptTimeoutMs: SYNC_PROMPT_MS, onDone: () => projects.invalidate() });
+      send(res, 200, { id: syncJob.id });
+    });
+  }
+  if (req.method === 'POST' && (p === '/api/projects/sync/answer' || p === '/api/projects/sync/cancel')) {
+    if (!guardPost(req, res)) return;
+    return readBody(req, (j) => {
+      if (!j || !syncJob || j.id !== syncJob.id) return send(res, 400, { error: 'unknown sync id' });
+      if (p.endsWith('/cancel')) return syncJob.cancel() ? send(res, 200, { ok: true }) : send(res, 409, { error: 'the sync is not running' });
+      if (typeof j.key !== 'string' || !syncJob.answer(j.key)) return send(res, 409, { error: 'nothing to answer with that key' });
+      send(res, 200, { ok: true });
+    });
+  }
   if (req.method === 'POST' && p === '/api/projects/fetch') {
-    const origin = req.headers.origin;
-    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
-    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
+    if (!guardPost(req, res)) return;
+    if (syncBusy()) return send(res, 409, { error: 'Sync all is running, wait for it to finish' });
     req.on('data', () => {}); // the body is ignored
     req.on('end', () => projects.fetchAll().then((d) => send(res, 200, d), () => send(res, 500, { error: 'fetch failed' })));
     return;
