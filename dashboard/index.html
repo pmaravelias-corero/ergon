@@ -226,9 +226,9 @@
   .pj-c a { color:inherit; text-decoration:none; } .pj-c a:hover { text-decoration:underline; }
   /* model chips: one colour per tier, readable in both themes */
   :root { --m-opus:#7c3aed; --m-sonnet:#0284c7; } @media (prefers-color-scheme: dark) { :root { --m-opus:#c4b5fd; --m-sonnet:#7dd3fc; } }
-  .md { display:inline-block; font:11px ui-monospace,monospace; border:1px solid currentColor; border-radius:99px; padding:0 8px; color:var(--mute); white-space:nowrap; }
-  .md-fable { color:var(--running); } .md-opus { color:var(--m-opus); } .md-sonnet { color:var(--m-sonnet); } .md-haiku { color:var(--done); } .md-inherit { color:var(--mute); }
-  .md-st { font-size:10px; padding:0 6px; margin-left:6px; vertical-align:1px; }
+  .mdl { display:inline-block; font:11px ui-monospace,monospace; border:1px solid currentColor; border-radius:99px; padding:0 8px; color:var(--mute); white-space:nowrap; }
+  .mdl-fable { color:var(--running); } .mdl-opus { color:var(--m-opus); } .mdl-sonnet { color:var(--m-sonnet); } .mdl-haiku { color:var(--done); } .mdl-inherit { color:var(--mute); }
+  .mdl-st { font-size:10px; padding:0 6px; margin-left:6px; vertical-align:1px; }
   .gh-g { background:none; border:0; border-radius:0; margin:0; border-bottom:1px solid var(--line); } .gh-g:last-child { border-bottom:0; } .gh-g .rl-gb { padding:0; }
 </style>
 </head>
@@ -289,7 +289,7 @@ function earlierRounds(s) {
 }
 // The model alias an agent ran on, as the orchestrator recorded it (ergon start --model); nothing for stages without one.
 const MODEL_NAMES = ['inherit', 'fable', 'opus', 'sonnet', 'haiku'];
-const modelChip = (m, extra) => (MODEL_NAMES.includes(m) ? `<span class="md md-${m}${extra === false ? '' : ' md-st'}" title="model used for this stage">${m}</span>` : '');
+const modelChip = (m, extra) => (MODEL_NAMES.includes(m) ? `<span class="mdl mdl-${m}${extra === false ? '' : ' mdl-st'}" title="model used for this stage">${m}</span>` : '');
 function jiraMeta(s) {
   const j = s.jira; if (!j) return '<span>Jira: not synced yet</span>';
   const age = (Date.now() - new Date(j.synced)) / 60000;
@@ -822,7 +822,7 @@ async function cfgPage(reload) {
           : `<div class="cf-hint">Optional and not committed. Create <code>settings.json</code> next to <code>defaults.json</code> with only the keys you want to override. Applies on the next reload, no restart needed.</div>`}</div>
     </div></div>`;
   // Agent models: a dedicated card instead of the generic rows of the `models` group.
-  const mv = (c.values || {}).models, agentModels = mv ? `<div class="gh-p"><div class="gh-h"><b>Agent models</b><span class="r"><span style="color:var(--mute);font-size:12px" title="models.default">others: <span class="md md-${esc(mv.default)}">${esc(mv.default)}</span></span></span></div>${(c.descriptions || {}).models ? `<div class="cf-help">${esc(c.descriptions.models)}</div>` : ''}
+  const mv = (c.values || {}).models, agentModels = mv ? `<div class="gh-p"><div class="gh-h"><b>Agent models</b><span class="r"><span style="color:var(--mute);font-size:12px" title="models.default">others: <span class="mdl mdl-${esc(mv.default)}">${esc(mv.default)}</span></span></span></div>${(c.descriptions || {}).models ? `<div class="cf-help">${esc(c.descriptions.models)}</div>` : ''}
     <table class="cf-tbl"><thead><tr><th>Agent</th><th>Task</th><th>Model</th><th></th></tr></thead><tbody>${Object.keys(mv.agents).map(a => { const user = ((c.sources || {})['models.agents.' + a] || 'default') === 'user';
       return `<tr><td style="width:170px"><code>ergon-${esc(a)}</code></td><td>${esc((mv.tasks || {})[a] || '')}</td><td>${modelChip(mv.agents[a], false)}</td><td class="s"><span class="badge s-${user ? 'running' : 'pending'}">${user ? 'user' : 'default'}</span></td></tr>`; }).join('')}</tbody></table></div>` : '';
   const groups = agentModels + Object.entries(c.values || {}).filter(([g]) => g !== 'models').map(([g, obj]) => {
