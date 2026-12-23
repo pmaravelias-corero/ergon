@@ -536,8 +536,7 @@ const COMMANDS = {
       r = spawnSync('git', ['-C', dir, '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', ...args], { encoding: 'utf8' });
     } else {
       // SSH: load the key first. ERGON_SSH_SETUP is a shell snippet; default to the user's perma_ssh function when ~/.bashrc defines it.
-      const bashrc = path.join(os.homedir(), '.bashrc');
-      const setup = process.env.ERGON_SSH_SETUP || (fs.existsSync(bashrc) && /^perma_ssh\(\)/m.test(fs.readFileSync(bashrc, 'utf8')) ? 'eval "$(sed -n \'/^perma_ssh() {/,/^}/p\' ~/.bashrc)"; perma_ssh >/dev/null 2>&1' : '');
+      const setup = require('../lib/projects').sshSetup();
       r = spawnSync('bash', ['-c', `${setup ? setup + '; ' : ''}git -C "$1" ${args.join(' ')}`, '_', dir], { encoding: 'utf8' });
     }
     const out = ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-6).join('\n');

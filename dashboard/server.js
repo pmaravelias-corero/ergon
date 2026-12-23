@@ -289,6 +289,9 @@ require('./jira-poller').start({ runsDir: RUNS, keyRe: KEY_RE, intervalSecs: Num
 // AWS SSO login button (lib/sso.js): the only command the dashboard runs besides `ergon archive`/`unarchive`.
 const sso = require('../lib/sso');
 
+// Projects tab (lib/projects.js): read-only status of the tracked clones, plus `git fetch --prune origin` (remote-tracking refs only).
+const projects = require('../lib/projects').createProjects({ ergonHome: HOME });
+
 // Github tab (lib/github.js): read-only, through the machine's `gh` login, cached for 60 seconds, one refresh at a time.
 const github = require('../lib/github');
 const ghClient = github.createClient({ gh: github.makeGh(undefined, () => github.readToken()), saved: () => !!github.readToken() });
@@ -330,6 +333,15 @@ http.createServer((req, res) => {
       ghClient.invalidate();
       return send(res, 200, await tokenStatus());
     });
+    return;
+  }
+  if (req.method === 'GET' && p === '/api/projects') return projects.get({ refresh: url.searchParams.get('refresh') === '1' }).then((d) => send(res, 200, d), () => send(res, 500, { error: 'could not read the projects' }));
+  if (req.method === 'POST' && p === '/api/projects/fetch') {
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
+    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
+    req.on('data', () => {}); // the body is ignored
+    req.on('end', () => projects.fetchAll().then((d) => send(res, 200, d), () => send(res, 500, { error: 'fetch failed' })));
     return;
   }
   if (req.method === 'GET' && p === '/api/config') {
