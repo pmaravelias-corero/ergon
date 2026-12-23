@@ -224,6 +224,11 @@
   .pj-c { display:inline-block; font-size:11px; border:1px solid var(--line); border-radius:99px; padding:0 8px; margin:0 4px 2px 0; white-space:nowrap; color:var(--mute); }
   .pj-c.warn { color:var(--blocked); border-color:var(--blocked); } .pj-c.bad { color:var(--failed); border-color:var(--failed); } .pj-c.ok { color:var(--done); border-color:var(--done); }
   .pj-c a { color:inherit; text-decoration:none; } .pj-c a:hover { text-decoration:underline; }
+  /* model chips: one colour per tier, readable in both themes */
+  :root { --m-opus:#7c3aed; --m-sonnet:#0284c7; } @media (prefers-color-scheme: dark) { :root { --m-opus:#c4b5fd; --m-sonnet:#7dd3fc; } }
+  .md { display:inline-block; font:11px ui-monospace,monospace; border:1px solid currentColor; border-radius:99px; padding:0 8px; color:var(--mute); white-space:nowrap; }
+  .md-fable { color:var(--running); } .md-opus { color:var(--m-opus); } .md-sonnet { color:var(--m-sonnet); } .md-haiku { color:var(--done); } .md-inherit { color:var(--mute); }
+  .md-st { font-size:10px; padding:0 6px; margin-left:6px; vertical-align:1px; }
   .gh-g { background:none; border:0; border-radius:0; margin:0; border-bottom:1px solid var(--line); } .gh-g:last-child { border-bottom:0; } .gh-g .rl-gb { padding:0; }
 </style>
 </head>
@@ -282,6 +287,9 @@ function earlierRounds(s) {
   const items = rs.flatMap(x => Object.entries(x.prs || {}).map(([repo, p]) => row(x, { ...p, repo }, repo)).concat((x.followups || []).map(f => row(x, f, f.repo))));
   return items.length ? `<div class="meta"><span style="text-transform:uppercase;font-size:11px">Earlier rounds</span>${items.join('')}</div>` : '';
 }
+// The model alias an agent ran on, as the orchestrator recorded it (ergon start --model); nothing for stages without one.
+const MODEL_NAMES = ['inherit', 'fable', 'opus', 'sonnet', 'haiku'];
+const modelChip = (m, extra) => (MODEL_NAMES.includes(m) ? `<span class="md md-${m}${extra === false ? '' : ' md-st'}" title="model used for this stage">${m}</span>` : '');
 function jiraMeta(s) {
   const j = s.jira; if (!j) return '<span>Jira: not synced yet</span>';
   const age = (Date.now() - new Date(j.synced)) / 60000;
@@ -498,12 +506,12 @@ function renderDetailInner(d) {
   const prs = Object.entries(s.meta.prs || {}).map(([r,p]) =>
     `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(r)} #${esc(p.number)}</a> <span class="badge s-${p.state==='merged'?'done':p.state==='closed'?'failed':'running'}">${esc(p.state)}</span> ${prInfo(d, p)}</span>`).join('');
   const rows = STAGES.map(x => { const st = stg(s, x);
-    const sub = st.by_repo ? Object.entries(st.by_repo).map(([r,v]) => `${esc(r)}: ${esc(v.status)}${v.verdict?' ['+esc(v.verdict)+']':''}`).join('<br>') : '';
+    const sub = st.by_repo ? Object.entries(st.by_repo).map(([r,v]) => `${esc(r)}: ${esc(v.status)}${v.verdict?' ['+esc(v.verdict)+']':''}${modelChip(v.model)}`).join('<br>') : '';
     const note = st.status==='running' && st.progress
       ? `<b>${esc(st.progress.msg)}</b>${st.progress.pct!=null?` <progress max="100" value="${st.progress.pct}"></progress>`:''} <span style="color:var(--mute)">${ago(st.progress.t)}</span>`
       : esc(st.note || st.summary || '');
     const repoProg = Object.entries(st.by_repo||{}).filter(([,v])=>v.status==='running'&&v.progress).map(([r,v])=>`<div>${esc(r)}: <b>${esc(v.progress.msg)}</b> <span style="color:var(--mute)">${ago(v.progress.t)}</span></div>`).join('');
-    return `<tr><td>${x}</td><td><span class="badge s-${st.status}">${st.status}</span></td><td>${st.attempts||0}</td><td>${esc(st.verdict||'')}${sub?'<br>'+sub:''}</td><td>${note}${repoProg}</td></tr>`; }).join('');
+    return `<tr><td>${x}${modelChip(st.model)}</td><td><span class="badge s-${st.status}">${st.status}</span></td><td>${st.attempts||0}</td><td>${esc(st.verdict||'')}${sub?'<br>'+sub:''}</td><td>${note}${repoProg}</td></tr>`; }).join('');
   const arts = d.artifacts.map(a => `<button class="${a===art?'on':''}" data-a="${esc(a)}">${esc(a)}</button>`).join('') + (d.artifacts.length ? `<button class="view" id="rawtog" title="Switch between rendered Markdown and the raw text">${artRaw ? 'Rendered' : 'Raw'}</button>` : '');
   const canArchive = !s.archive && s.status === 'done' && !openFollowups(s).length;
   const archBanner = s.archive ? `<div class="panel archived"><div><b>${esc(archivedText(s.archive))}</b><div class="sub">Artifacts, events and notes are stored in archive.tar.gz (${esc(kb(s.archive.packed))} packed, ${esc(kb(s.archive.bytes))} unpacked, ${esc(s.archive.files)} items). The run cannot change until it is unarchived.</div></div></div>` : '';
@@ -813,7 +821,11 @@ async function cfgPage(reload) {
           ? `<div class="cf-note">${nUser} of ${nAll} settings overridden by you; the rest are defaults.</div>`
           : `<div class="cf-hint">Optional and not committed. Create <code>settings.json</code> next to <code>defaults.json</code> with only the keys you want to override. Applies on the next reload, no restart needed.</div>`}</div>
     </div></div>`;
-  const groups = Object.entries(c.values || {}).map(([g, obj]) => {
+  // Agent models: a dedicated card instead of the generic rows of the `models` group.
+  const mv = (c.values || {}).models, agentModels = mv ? `<div class="gh-p"><div class="gh-h"><b>Agent models</b><span class="r"><span style="color:var(--mute);font-size:12px" title="models.default">others: <span class="md md-${esc(mv.default)}">${esc(mv.default)}</span></span></span></div>${(c.descriptions || {}).models ? `<div class="cf-help">${esc(c.descriptions.models)}</div>` : ''}
+    <table class="cf-tbl"><thead><tr><th>Agent</th><th>Task</th><th>Model</th><th></th></tr></thead><tbody>${Object.keys(mv.agents).map(a => { const user = ((c.sources || {})['models.agents.' + a] || 'default') === 'user';
+      return `<tr><td style="width:170px"><code>ergon-${esc(a)}</code></td><td>${esc((mv.tasks || {})[a] || '')}</td><td>${modelChip(mv.agents[a], false)}</td><td class="s"><span class="badge s-${user ? 'running' : 'pending'}">${user ? 'user' : 'default'}</span></td></tr>`; }).join('')}</tbody></table></div>` : '';
+  const groups = agentModels + Object.entries(c.values || {}).filter(([g]) => g !== 'models').map(([g, obj]) => {
     const rows = cfLeaves(obj, g).map(([p, v]) => { const isUser = ((c.sources || {})[p] || 'default') === 'user', dv = dig(c.defaults, p);
       return `<tr${isUser ? ' class="cf-over"' : ''}><td class="p"><code>${esc(p)}</code></td><td class="d">${cfValue(p, dv === undefined ? v : dv)}</td><td class="y">${isUser ? cfValue(p, v) : '<span class="cf-dash">default</span>'}</td></tr>`; }).join('');
     const d = (c.descriptions || {})[g];
