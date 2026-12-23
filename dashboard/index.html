@@ -186,6 +186,12 @@
   .gh-dep { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 14px 6px 28px; border-top:1px solid var(--line); font-size:12px; } .gh-dep:hover { background:var(--bg); }
   .gh-dep code, .gh-bump { font:12px ui-monospace,monospace; } .gh-bump { color:var(--mute); } .gh-bump .n { color:var(--done); }
   .gh-link { color:var(--mute); text-decoration:none; font-size:11px; border:1px solid var(--line); border-radius:6px; padding:0 6px; } .gh-link:hover { color:var(--running); border-color:var(--running); }
+  .gh-tok { position:relative; } .gh-tokp { margin:0 0 12px; padding:12px 14px; background:var(--card); border:1px solid var(--line); border-radius:12px; max-width:560px; margin-left:auto; }
+  .gh-tokp .row2 { display:flex; gap:6px; align-items:center; } .gh-tokp input { flex:1; min-width:0; font:13px ui-monospace,monospace; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); }
+  .gh-tokp button { font-size:12px; padding:3px 10px; } .gh-tokp .st { margin-top:8px; font-size:12px; color:var(--mute); } .gh-tokp .st.bad { color:var(--failed); } .gh-tokp .help { margin-top:4px; font-size:11px; color:var(--mute); }
+  #gh-tokbtn { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:5px 12px; border-radius:99px; color:var(--running); background:transparent; border:1px solid var(--running); transition:background .15s,color .15s; }
+  #gh-tokbtn:hover { background:var(--running); color:#fff; } #gh-tokbtn svg { flex:none; }
+  .bar #gh-tokbtn { margin-right:2px; }
   .gh-g { background:none; border:0; border-radius:0; margin:0; border-bottom:1px solid var(--line); } .gh-g:last-child { border-bottom:0; } .gh-g .rl-gb { padding:0; }
 </style>
 </head>
@@ -625,6 +631,7 @@ function renderSso() {
 }
 ssoLoad();
 // ---- github page: data comes from GET /api/github/prs (the server runs `gh`; there is no token in the browser)
+let ghTok = { open: false, status: null, msg: '', bad: false, busy: false, show: false };
 let ghData = null, ghErr = null, ghLoading = false, ghTimer = null, ghFlat = { review: true, dep: false }, ghOpen = new Set();
 const ghUrl = (u) => (/^https:\/\//.test(u || '') ? u : '#');
 function ghEnter() {
@@ -677,14 +684,50 @@ function ghSection(id, title, sec, opts) {
   if (sec.error) return `<div class="gh-p${opts.wide ? ' wide' : ''}"><div class="gh-h"><b>${esc(title)}</b></div><div class="gh-state err">${esc(sec.error)}</div></div>`;
   return opts.render(sec);
 }
+const KEY_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3m-4 4 3 3m-6-1 2 2"/></svg>';
+// The token is stored on the server (user config); the browser only ever sends it and never receives it back.
+async function ghTokStatus() {
+  try { ghTok.status = await get('/api/github/token'); } catch { ghTok.status = null; }
+  ghTok.msg = ''; ghTok.bad = false; renderGhTok();
+}
+async function ghTokCall(method, body) {
+  ghTok.busy = true; renderGhTok();
+  try {
+    const r = await fetch('/api/github/token', { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { ghTok.status = j; ghTok.msg = ''; ghTok.bad = false; const i = document.getElementById('gh-tokin'); if (i) i.value = ''; ghTok.busy = false; renderGhTok(); ghLoad(true); return; }
+    ghTok.msg = j.error || ('HTTP ' + r.status); ghTok.bad = true;
+  } catch { ghTok.msg = 'Could not reach the dashboard server'; ghTok.bad = true; }
+  ghTok.busy = false; renderGhTok();
+}
+function renderGhTok() {
+  const el = document.getElementById('gh-tokpanel'); if (!el) return;
+  el.hidden = !ghTok.open; if (!ghTok.open) return;
+  const s = ghTok.status;
+  const line = ghTok.msg ? ghTok.msg : !s ? 'Checking\u2026' : s.source === 'saved' ? `Using the token you saved${s.login ? ' (' + s.login + ')' : ''}` : s.login ? `Using the gh login on this machine (${s.login})` : 'No saved token and no working gh login';
+  const cur = document.getElementById('gh-tokin'), keep = cur ? cur.value : '';
+  el.innerHTML = `<div class="row2"><input id="gh-tokin" type="${ghTok.show ? 'text' : 'password'}" autocomplete="off" spellcheck="false" placeholder="GitHub token (ghp_... or github_pat_...)"${ghTok.busy ? ' disabled' : ''}>
+    <button id="gh-tokshow">${ghTok.show ? 'Hide' : 'Show'}</button><button class="ok" id="gh-toksave"${ghTok.busy ? ' disabled' : ''}>Save</button><button class="no" id="gh-tokrm"${ghTok.busy || !s || s.source !== 'saved' ? ' disabled' : ''}>Remove</button></div>
+    <div class="st${ghTok.bad ? ' bad' : ''}">${esc(line)}</div>
+    <div class="help">The token needs repo read access (and read:org to see org PRs). It is stored on this machine in ~/.ergon/config and never sent back to the browser. Without one, the gh login on this machine is used.</div>`;
+  const i = document.getElementById('gh-tokin'); i.value = keep;
+  i.onkeydown = (e) => { if (e.key === 'Enter') ghTokSave(); else if (e.key === 'Escape') { ghTok.open = false; renderGhTok(); } };
+  document.getElementById('gh-tokshow').onclick = () => { ghTok.show = !ghTok.show; renderGhTok(); document.getElementById('gh-tokin').focus(); };
+  document.getElementById('gh-toksave').onclick = ghTokSave;
+  document.getElementById('gh-tokrm').onclick = () => ghTokCall('DELETE');
+}
+function ghTokSave() { const v = (document.getElementById('gh-tokin').value || '').trim(); if (!v) { ghTok.msg = 'Paste a token first'; ghTok.bad = true; renderGhTok(); return; } ghTokCall('POST', { token: v }); }
+function ghTokToggle() { ghTok.open = !ghTok.open; ghTok.msg = ''; ghTok.bad = false; renderGhTok(); if (ghTok.open) { ghTokStatus(); const i = document.getElementById('gh-tokin'); if (i) i.focus(); } }
 function renderGithub() {
   const el = document.getElementById('githubview'); if (!el) return;
-  const sig = JSON.stringify([ghData && ghData.fetchedAt, ghErr, ghLoading, ghFlat]);
+  if (!document.getElementById('gh-head')) el.innerHTML = '<div id="gh-head"></div><div id="gh-tokpanel" class="gh-tokp" hidden></div><div id="gh-body"></div>';
+  const headEl = document.getElementById('gh-head'), bodyEl = document.getElementById('gh-body');
+  const sig = JSON.stringify([ghData && ghData.fetchedAt, ghErr, ghLoading, ghFlat, ghTok.open]);
   if (el.dataset.sig === sig) return; el.dataset.sig = sig;
-  const head = `<div class="bar"><span><b>Github</b> <span style="color:var(--mute);font-size:12px">${ghData ? 'signed in as ' + esc(ghData.user) + ' \u00b7 refreshed ' + esc(new Date(ghData.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) + ' \u00b7 read-only' : 'read-only, through your gh login'}</span></span>
-    <span style="margin-left:auto"></span><button id="gh-refresh"${ghLoading ? ' disabled' : ''}>${ghLoading ? 'Loading\u2026' : 'Refresh'}</button></div>`;
+  headEl.innerHTML = `<div class="bar"><span><b>Github</b> <span style="color:var(--mute);font-size:12px">${ghData ? 'signed in as ' + esc(ghData.user) + ' \u00b7 refreshed ' + esc(new Date(ghData.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) + ' \u00b7 read-only' : 'read-only'}</span></span>
+    <span style="margin-left:auto"></span><button id="gh-tokbtn" title="Use a personal access token instead of the gh login (needs repo read access)">${KEY_SVG}Token</button><button id="gh-refresh"${ghLoading ? ' disabled' : ''}>${ghLoading ? 'Loading\u2026' : 'Refresh'}</button></div>`;
   let body;
-  if (ghErr) body = `<div class="gh-p"><div class="gh-state err"><div style="margin-bottom:4px">${esc(ghErr)}</div><span style="color:var(--mute);font-size:12px">Fix it, then press Refresh.</span></div></div>`;
+  if (ghErr) body = `<div class="gh-p"><div class="gh-state err"><div style="margin-bottom:4px">${esc(ghErr)}</div><span style="color:var(--mute);font-size:12px">Fix it (or set a token with the Token button), then press Refresh.</span></div></div>`;
   else {
     const s = ghData && ghData.sections || {};
     const mine = ghSection('mine', 'My open PRs', s.mine, { render: (x) => ghPanel('mine', 'My open PRs', x.prs.length, x.prs.length ? 'failed' : 'done', x.prs.length ? x.prs.map(ghRow).join('') : '<div class="gh-state">All clear</div>') });
@@ -699,10 +742,11 @@ function renderGithub() {
       return ghPanel('dep', 'Dependabot', n, n === 0 ? 'done' : n > 5 ? 'failed' : 'pending', inner, tools, true); } });
     body = `<div class="gh-grid">${mine}${review}${dep}</div>`;
   }
-  el.innerHTML = head + body;
-  const rb = document.getElementById('gh-refresh'); if (rb) rb.onclick = () => ghLoad(true);
+  bodyEl.innerHTML = body;
+  document.getElementById('gh-refresh').onclick = () => ghLoad(true);
+  document.getElementById('gh-tokbtn').onclick = ghTokToggle;
   [['review', 'gh-grp-review'], ['dep', 'gh-grp-dep']].forEach(([k, id]) => { const b = document.getElementById(id); if (b) b.onclick = () => { ghFlat[k] = !ghFlat[k]; renderGithub(); }; });
-  el.querySelectorAll('details[data-gid]').forEach(d => d.addEventListener('toggle', () => { d.open ? ghOpen.add(d.dataset.gid) : ghOpen.delete(d.dataset.gid); }));
+  bodyEl.querySelectorAll('details[data-gid]').forEach(d => d.addEventListener('toggle', () => { d.open ? ghOpen.add(d.dataset.gid) : ghOpen.delete(d.dataset.gid); }));
 }
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };

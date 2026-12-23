@@ -291,7 +291,9 @@ const sso = require('../lib/sso');
 
 // Github tab (lib/github.js): read-only, through the machine's `gh` login, cached for 60 seconds, one refresh at a time.
 const github = require('../lib/github');
-const ghClient = github.createClient({ gh: github.makeGh() });
+const ghClient = github.createClient({ gh: github.makeGh(undefined, () => github.readToken()), saved: () => !!github.readToken() });
+// The saved token never leaves the server: this status carries only whether one is saved and which login is active.
+async function tokenStatus() { const source = github.readToken() ? 'saved' : 'gh', login = await ghClient.login(); return { configured: source === 'saved' || !!login, source, login }; }
 
 http.createServer((req, res) => {
   // DNS-rebinding / CSRF guard: only accept our own host and origin.
@@ -310,6 +312,26 @@ http.createServer((req, res) => {
     return;
   }
   if (req.method === 'GET' && p === '/api/runs') return send(res, 200, listRuns());
+  if (p === '/api/github/token') {
+    if (req.method === 'GET') return tokenStatus().then((s) => send(res, 200, s));
+    if (req.method !== 'POST' && req.method !== 'DELETE') return send(res, 405, { error: 'method not allowed' });
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
+    if (!/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json only' });
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 10000) req.destroy(); });
+    req.on('end', async () => {
+      if (req.method === 'DELETE') { github.clearToken(); ghClient.invalidate(); return send(res, 200, await tokenStatus()); }
+      let b; try { b = JSON.parse(body); } catch { return send(res, 400, { error: 'bad json' }); }
+      const token = b && typeof b.token === 'string' ? b.token.trim() : '';
+      if (!github.validToken(token)) return send(res, 400, { error: 'That does not look like a GitHub token (letters, digits and underscores only, no spaces)' });
+      try { await github.verifyToken(token); } catch { return send(res, 401, { error: 'GitHub rejected this token' }); }
+      try { github.writeToken(token); } catch { return send(res, 500, { error: 'Could not save the token' }); }
+      ghClient.invalidate();
+      return send(res, 200, await tokenStatus());
+    });
+    return;
+  }
   if (req.method === 'GET' && p === '/api/github/prs') {
     return ghClient.get({ refresh: url.searchParams.get('refresh') === '1' }).then((d) => send(res, 200, d), (e) => { const m = github.mapError(e); send(res, 503, { error: m.message, code: m.code }); });
   }

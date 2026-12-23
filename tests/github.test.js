@@ -128,3 +128,104 @@ test('the real runner uses execFile with a fixed argv array and no shell', async
   const fail = g.makeGh((cmd, args, opts, cb) => cb(Object.assign(new Error('x'), { code: 1 }), '', 'gh auth login'));
   await assert.rejects(fail(['api', 'user']), (e) => /gh auth login/.test(e.stderr));
 });
+
+// ---- the saved token: shape, storage in the user config, env-only passing, scrubbing, and the server endpoints
+const fs = require('fs'), os = require('os'), path = require('path'), { spawn } = require('child_process');
+const FAKE = 'ghp_TESTTOKEN0123456789abcdefABCDEF', BADTOK = 'ghp_REJECTEDTOKEN0123456789abcdef';
+
+test('token shape: classic, fine-grained and oauth-style tokens pass; spaces, symbols and short ones do not', () => {
+  for (const ok of [FAKE, 'github_pat_11ABCDEFG0abcdefghijklmnop_qrstuvwxyz0123456789', 'gho_' + 'a'.repeat(36), 'ghu_' + 'B'.repeat(36), 'ghs_' + '1'.repeat(36)]) assert.ok(g.validToken(ok), ok);
+  for (const bad of ['', 'ghp_short', FAKE + ' x', ' ' + FAKE, FAKE + '\n', 'ghp_' + 'a'.repeat(300), 'ghp_abc$def0123456789012345', 'ghp-abc0123456789012345678', null, 5, {}]) assert.ok(!g.validToken(bad), String(bad));
+});
+
+test('the runner passes the token in the environment only, never in argv; no token means the machine login as before', async () => {
+  const seen = [];
+  const run = g.makeGh((cmd, args, opts, cb) => { seen.push({ args, env: opts.env }); cb(null, 'octo\n', ''); }, () => FAKE);
+  await run(g.userArgs());
+  assert.strictEqual(seen[0].env.GH_TOKEN, FAKE); assert.strictEqual(seen[0].env.GH_PROMPT_DISABLED, '1'); assert.ok(!JSON.stringify(seen[0].args).includes(FAKE));
+  const plain = g.makeGh((cmd, args, opts, cb) => { seen.push({ args, env: opts.env }); cb(null, 'x', ''); });
+  await plain(g.userArgs()); assert.strictEqual(seen[1].env, process.env);   // untouched
+});
+
+test('error text never carries the token or anything token-shaped', async () => {
+  const run = g.makeGh((cmd, args, opts, cb) => cb(Object.assign(new Error(`Command failed ${FAKE}`), { code: 1 }), '', `HTTP 401 for ${FAKE} and github_pat_11ABCDEFG0abcdefghij and ghs_${'z'.repeat(20)}`), () => FAKE);
+  await assert.rejects(run(['api', 'user']), (e) => { const s = e.stderr + e.message + g.mapError(e).message; assert.ok(!/ghp_|github_pat_|ghs_/.test(s), s); return true; });
+  assert.ok(!/ghp_/.test(g.mapError(new Error('boom ' + FAKE)).message));
+  assert.match(g.mapError(Object.assign(new Error('x'), { stderr: 'HTTP 401' }), { saved: true }).message, /saved token/);
+});
+
+test('invalidate clears the cached payload and login, and a fetch in flight cannot repopulate the cache', async () => {
+  let who = 'one';
+  const { gh } = fakeGh();
+  const c = g.createClient({ gh: async (a) => (a[1] === 'user' ? who + '\n' : gh(a)) });
+  assert.strictEqual(await c.login(), 'one'); who = 'two'; assert.strictEqual(await c.login(), 'one');   // cached
+  c.invalidate(); assert.strictEqual(await c.login(), 'two');
+  const p1 = await c.get(); c.invalidate(); who = 'three'; const p2 = await c.get(); assert.notStrictEqual(p1, p2); assert.strictEqual(p2.user, 'three');
+});
+
+// A real server on a spare port with a fake gh on PATH that accepts only FAKE and echoes a rejected token in its error.
+async function withServer(fn) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-gt-')), bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-gtbin-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+if [ -n "$GH_TOKEN" ]; then
+  if [ "$GH_TOKEN" = "${FAKE}" ]; then
+    if [ "$1" = "api" ] && [ "$2" = "user" ]; then echo saveduser; else echo '{"items":[]}'; fi; exit 0
+  fi
+  echo "HTTP 401: Bad credentials $GH_TOKEN" >&2; exit 1
+fi
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then echo machineuser; else echo '{"items":[]}'; fi
+`, { mode: 0o755 });
+  const port = 3954, base = `http://127.0.0.1:${port}`;
+  const env = { ...process.env, ERGON_HOME: home, PORT: String(port), PATH: `${bin}:${process.env.PATH}`, ERGON_PR_POLL_SEC: '0', ERGON_ARCHIVE_DAYS: '0' }; delete env.GH_TOKEN; delete env.GITHUB_TOKEN;
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'dashboard', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let logs = ''; child.stdout.on('data', (d) => { logs += d; }); child.stderr.on('data', (d) => { logs += d; });
+  try {
+    let up = false; for (let i = 0; i < 60 && !up; i++) { try { await fetch(base + '/api/github/token'); up = true; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    assert.ok(up, 'server did not start');
+    const J = { 'Content-Type': 'application/json' };
+    const call = async (method, body, headers = J) => { const r = await fetch(base + '/api/github/token', { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text) }; };
+    await fn({ home, base, call, J, logs: () => logs });
+  } finally { child.kill(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(bin, { recursive: true, force: true }); }
+}
+
+test('token endpoints: status, bad shape, rejected token saves nothing, good token saved at 0600 in the user config, remove', async () => {
+  await withServer(async ({ home, base, call, logs }) => {
+    const file = path.join(home, 'config', 'github-token'); const bodies = [];
+    let r = await call('GET'); bodies.push(r.text); assert.deepStrictEqual(r.json, { configured: true, source: 'gh', login: 'machineuser' });
+    r = await call('POST', { token: 'not a token' }); bodies.push(r.text); assert.strictEqual(r.status, 400); assert.ok(!r.text.includes('not a token'));
+    r = await call('POST', {}); assert.strictEqual(r.status, 400);
+    r = await call('POST', { token: BADTOK }); bodies.push(r.text); assert.strictEqual(r.status, 401); assert.strictEqual(r.json.error, 'GitHub rejected this token');
+    assert.ok(!fs.existsSync(file) && !fs.existsSync(path.join(home, 'github-token')), 'a rejected token is not saved');
+    r = await call('POST', { token: '  ' + FAKE + '  ' }); bodies.push(r.text); assert.strictEqual(r.status, 200); assert.deepStrictEqual(r.json, { configured: true, source: 'saved', login: 'saveduser' });
+    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600); assert.strictEqual(fs.statSync(path.dirname(file)).mode & 0o777, 0o700); assert.strictEqual(fs.readFileSync(file, 'utf8').trim(), FAKE);
+    assert.ok(!file.startsWith(path.join(home, 'runs')));
+    r = await call('GET'); bodies.push(r.text); assert.deepStrictEqual(r.json, { configured: true, source: 'saved', login: 'saveduser' });
+    const prs = await (await fetch(base + '/api/github/prs?refresh=1')).text(); bodies.push(prs); assert.strictEqual(JSON.parse(prs).user, 'saveduser');   // cache invalidated, saved token used
+    r = await call('DELETE', undefined); bodies.push(r.text); assert.deepStrictEqual(r.json, { configured: true, source: 'gh', login: 'machineuser' });
+    assert.ok(!fs.existsSync(file));
+    assert.strictEqual(JSON.parse(await (await fetch(base + '/api/github/prs')).text()).user, 'machineuser');   // and back to the machine login
+    for (const b of bodies) assert.ok(!b.includes(FAKE) && !b.includes('TESTTOKEN') && !b.includes('REJECTEDTOKEN'), b);
+    assert.ok(!logs().includes('TESTTOKEN') && !logs().includes('REJECTEDTOKEN'));
+    for (const f of fs.readdirSync(home, { recursive: true })) { const p = path.join(home, String(f)); if (fs.statSync(p).isFile()) assert.ok(!fs.readFileSync(p, 'utf8').includes(FAKE), p + ' holds the token'); }
+  });
+});
+
+test('token endpoints: foreign origin gets 403 and a non-JSON content type gets 415, and nothing is saved', async () => {
+  await withServer(async ({ call, J, home }) => {
+    for (const m of ['POST', 'DELETE']) {
+      let r = await call(m, { token: FAKE }, { ...J, Origin: 'http://evil.example' }); assert.strictEqual(r.status, 403);
+      r = await call(m, { token: FAKE }, { 'Content-Type': 'text/plain' }); assert.strictEqual(r.status, 415);
+    }
+    assert.ok(!fs.existsSync(path.join(home, 'config', 'github-token')));
+  });
+});
+
+test('a loose token file from the old location is moved into the user config on first read', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-legacy-')); const was = process.env.ERGON_HOME; process.env.ERGON_HOME = home;
+  try {
+    fs.writeFileSync(path.join(home, 'github-token'), FAKE + '\n');
+    assert.strictEqual(g.readToken(), FAKE);
+    assert.ok(!fs.existsSync(path.join(home, 'github-token'))); assert.strictEqual(fs.readFileSync(path.join(home, 'config', 'github-token'), 'utf8').trim(), FAKE);
+    g.clearToken(); assert.strictEqual(g.readToken(), null);
+  } finally { process.env.ERGON_HOME = was; fs.rmSync(home, { recursive: true, force: true }); }
+});
