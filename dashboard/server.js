@@ -286,6 +286,9 @@ if (ARCHIVE_DAYS > 0) { setTimeout(archiveSweep, 15000).unref(); setInterval(arc
 
 require('./jira-poller').start({ runsDir: RUNS, keyRe: KEY_RE, intervalSecs: Number(process.env.ERGON_JIRA_POLL_SECS) || 60 });
 
+// AWS SSO login button (lib/sso.js): the only command the dashboard runs besides `ergon archive`/`unarchive`.
+const sso = require('../lib/sso');
+
 http.createServer((req, res) => {
   // DNS-rebinding / CSRF guard: only accept our own host and origin.
   const hostOk = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '');
@@ -343,6 +346,15 @@ http.createServer((req, res) => {
       return send(res, r.ok ? 200 : 409, r.ok ? { ok: true } : { error: r.err.replace(/^ergon: /, '') });
     });
     return;
+  }
+  if (req.method === 'GET' && p === '/api/sso') return send(res, 200, sso.status());
+  if (req.method === 'POST' && p === '/api/sso') {
+    // Same guards as /api/gate. The body is ignored: the command is fixed.
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'bad origin' });
+    if (!/application\/json/.test(req.headers['content-type'])) return send(res, 415, { error: 'json only' });
+    req.resume();
+    return req.on('end', () => send(res, 200, sso.start()));
   }
   send(res, 404, { error: 'not found' });
 }).listen(PORT, HOST, () => console.log(`ergon dashboard: http://${HOST}:${PORT}  (runs: ${RUNS})`));

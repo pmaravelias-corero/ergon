@@ -14,6 +14,9 @@
   header { display:flex; align-items:baseline; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); }
   header h1 { font-size:16px; margin:0; } header span { color:var(--mute); font-size:12px; }
   header { align-items:center; } .status { margin-left:auto; display:flex; gap:16px; font-size:12px; color:var(--mute); }
+  .sso { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--mute); }
+  .sso button { font-size:12px; padding:3px 10px; }
+  .sso code { font:12px ui-monospace,monospace; color:var(--ink); }
   .conn::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:var(--mute); vertical-align:1px; }
   .conn.live::before { background:var(--done); } .conn.reconnecting::before { background:var(--blocked); } .conn.disconnected::before { background:var(--failed); }
   main { padding:14px 20px 28px; max-width:1500px; margin:0 auto; }
@@ -147,7 +150,7 @@
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a></nav><div id="status" class="status"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
 <main>
   <section id="home" class="home"></section>
   <section id="rulesview" hidden></section>
@@ -531,6 +534,31 @@ function setStamp(state) {
   const html = chips.join('');
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
 }
+// ---- AWS SSO login: the server runs `aws sso login --no-browser`; we show the link and code it prints.
+let sso = null, ssoTimer = null;
+async function ssoLoad() {
+  try { sso = await get('/api/sso'); } catch { sso = null; }
+  renderSso();
+  clearTimeout(ssoTimer);
+  if (sso && sso.state === 'waiting') ssoTimer = setTimeout(ssoLoad, 2000);
+}
+function renderSso() {
+  const el = document.getElementById('sso'); if (!el) return;
+  if (!sso) { el.innerHTML = ''; return; }
+  const waiting = sso.state === 'waiting';
+  let msg = '';
+  if (waiting) msg = (sso.url ? `<a href="${esc(sso.url)}" target="_blank" rel="noopener">Open the sign-in page</a>` : 'Starting') + (sso.code ? ` code <code>${esc(sso.code)}</code> <button data-copycode="${esc(sso.code)}">Copy</button>` : '');
+  else if (sso.state === 'ok') msg = '<span class="s-done">Signed in</span>';
+  else if (sso.state === 'failed') msg = `<span class="s-failed">${esc(clip(sso.message || 'Login failed', 120))}</span>`;
+  const html = `<button id="ssobtn" ${waiting ? 'disabled' : ''} title="Runs aws sso login --no-browser on this machine">AWS SSO login</button>${msg}`;
+  if (html === el.dataset.html) return; el.dataset.html = html; el.innerHTML = html;
+  document.getElementById('ssobtn').onclick = async () => {
+    try { sso = { ...sso, ...(await (await fetch('/api/sso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json()) }; } catch { /* shown on the next poll */ }
+    ssoLoad();
+  };
+  el.querySelectorAll('[data-copycode]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copycode); const o = b.textContent; b.textContent = 'Copied'; setTimeout(() => b.textContent = o, 1200); });
+}
+ssoLoad();
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };
 const mdLite = (s) => String(s || '').split(/\n\s*\n/).map(p => '<p>' + esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>') + '</p>').join('');
