@@ -14,6 +14,9 @@
   header { display:flex; align-items:baseline; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); }
   header h1 { font-size:16px; margin:0; } header span { color:var(--mute); font-size:12px; }
   header { align-items:center; } .status { margin-left:auto; display:flex; gap:16px; font-size:12px; color:var(--mute); }
+  .sso { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--mute); }
+  .sso button { font-size:12px; padding:3px 10px; } .sso select { font:inherit; font-size:12px; padding:2px 6px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); }
+  .sso code { font:12px ui-monospace,monospace; color:var(--ink); }
   .conn::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:var(--mute); vertical-align:1px; }
   .conn.live::before { background:var(--done); } .conn.reconnecting::before { background:var(--blocked); } .conn.disconnected::before { background:var(--failed); }
   main { padding:14px 20px 28px; max-width:1500px; margin:0 auto; }
@@ -147,7 +150,7 @@
 </style>
 </head>
 <body>
-<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a></nav><div id="status" class="status"></div></header>
+<header><h1>Ergon</h1><nav><a id="nav-home" href="#/">Home</a><a id="nav-runs" href="#/runs">Runs</a><a id="nav-rules" href="#/rules">Rules</a></nav><div id="status" class="status"></div><div id="sso" class="sso"></div></header>
 <main>
   <section id="home" class="home"></section>
   <section id="rulesview" hidden></section>
@@ -157,7 +160,9 @@
   </section>
 </main>
 <script>
-const STAGES = ['intake','analyze','locate','plan','implement','test','pr','feedback','resolve'];
+const STAGES = ['intake','analyze','locate','plan','implement','test','pr','feedback','resolve','verify'];
+// A state read straight from state.json may predate the verify stage; the CLI migrates it, the UI just tolerates it.
+const stg = (s, x) => s.stages[x] || { status: x === 'verify' ? 'done' : 'pending' };
 const AGENT_STAGE = { 'jf-analyst':'analyze', 'jf-scout':'locate', 'jf-planner':'plan', 'jf-implementer':'implement', 'jf-tester':'test', 'jf-pr-opener':'pr', 'jf-pr-handler':'feedback', 'ergon-analyst':'analyze', 'ergon-scout':'locate', 'ergon-planner':'plan', 'ergon-implementer':'implement', 'ergon-tester':'test', 'ergon-pr-opener':'pr', 'ergon-pr-handler':'feedback' };
 let sel = null, art = null, lastDetail = null, curDetail = null, lastAct = null;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -182,6 +187,13 @@ function prInfo(d, p) {
   if (x.conflicts) bits.push('<span class="s-failed">conflicts</span>');
   return bits.length ? `<span class="prinfo" title="checked ${esc(ago(d.prstatus.updated))}">${bits.join(' &middot; ')}</span>` : '';
 }
+const TIER_CLS = { pending: 's-pending', deployed: 's-running', verified: 's-done', 'not-applicable': 's-pending' };
+function tierChips(s) {
+  const t = s.meta?.tiers; if (!t) return '';
+  return ['dev-tier', 'stage', 'production'].map(n => { const x = t[n] || { status: 'pending' };
+    const tip = [x.sha && 'commit ' + String(x.sha).slice(0, 8), x.note, x.updated && ago(x.updated)].filter(Boolean).join(' | ');
+    return `<span title="${esc(tip)}">${esc(n)} <span class="badge ${TIER_CLS[x.status] || 's-pending'}">${esc(x.status)}</span></span>`; }).join('');
+}
 function jiraMeta(s) {
   const j = s.jira; if (!j) return '<span>Jira: not synced yet</span>';
   const age = (Date.now() - new Date(j.synced)) / 60000;
@@ -205,7 +217,7 @@ function mismatch(s) {
   return '';
 }
 function pipe(s, labels) {
-  return `<div class="pipe">${STAGES.map(x => `<i class="${s.stages[x].status}" title="${x}: ${s.stages[x].status}"></i>`).join('')}</div>` +
+  return `<div class="pipe">${STAGES.map(x => `<i class="${stg(s, x).status}" title="${x}: ${stg(s, x).status}"></i>`).join('')}</div>` +
     (labels ? `<div class="labels">${STAGES.map(x => `<span>${x}</span>`).join('')}</div>` : '');
 }
 // ---- routing: #/ is Home, #/runs[/KEY] is the run view
@@ -270,14 +282,15 @@ const START = `
   </div>
 </div>`;
 let lastHome = null;
-function stageNow(s) { return STAGES.find(x => s.stages[x].status === 'running') || STAGES.find(x => s.stages[x].status !== 'done') || 'resolve'; }
+function stageNow(s) { return STAGES.find(x => stg(s, x).status === 'running') || STAGES.find(x => stg(s, x).status !== 'done') || 'verify'; }
 function card(r, d) {
   const s = d?.state || r, attn = [];
   Object.entries(s.gates || {}).filter(([, g]) => g.status === 'requested').forEach(([n]) => attn.push(`Approval needed: ${esc(n)} gate`));
-  STAGES.filter(x => ['blocked', 'failed'].includes(s.stages[x].status)).forEach(x => attn.push(`${esc(x)} ${esc(s.stages[x].status)}${s.stages[x].note ? ': ' + esc(clip(s.stages[x].note, 90)) : ''}`));
+  STAGES.filter(x => ['blocked', 'failed'].includes(stg(s, x).status)).forEach(x => attn.push(`${esc(x)} ${esc(stg(s, x).status)}${stg(s, x).note ? ': ' + esc(clip(stg(s, x).note, 90)) : ''}`));
   const prs = Object.entries(s.meta.prs || {});
   if (d && prs.some(([, p]) => p.state === 'open') && ACTIVE.has(s.status)) attn.push(d.watch?.active ? '' : `Not watching PRs. Start /ergon ${esc(s.key)} in Claude Code and it will.`);
   if (s.meta.merged && s.stages.resolve.status !== 'done') attn.push(`All PRs merged. Resume with /ergon ${esc(s.key)} to resolve`);
+  if (s.stages.resolve.status === 'done' && stg(s, 'verify').status !== 'done') attn.push(`Resolved. Promotion QA pending: verify each tier (see /ergon ${esc(s.key)})`);
   const m = mismatch(s); if (m) attn.push(esc(m));
   const fl = (s.meta.followups || []).map(f => `<span>Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state === 'merged' ? 'done' : f.state === 'closed' ? 'failed' : 'running'}">${esc(f.state)}</span> ${prInfo(d, f)}</span>`).join('');
   const pl = prs.map(([n, p]) => `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(n)} #${esc(p.number)}</a> <span class="badge s-${p.state === 'merged' ? 'done' : p.state === 'closed' ? 'failed' : 'running'}">${esc(p.state)}</span> ${prInfo(d, p)}</span>`).join('');
@@ -383,7 +396,7 @@ function renderDetailInner(d) {
     `<span title="${esc(f.note || 'Follow-up PR')}">Follow-up: <a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.repo)} #${esc(f.number)}</a> <span class="badge s-${f.state==='merged'?'done':f.state==='closed'?'failed':'running'}">${esc(f.state)}</span> ${prInfo(d, f)}</span>`).join('');
   const prs = Object.entries(s.meta.prs || {}).map(([r,p]) =>
     `<span>PR: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(r)} #${esc(p.number)}</a> <span class="badge s-${p.state==='merged'?'done':p.state==='closed'?'failed':'running'}">${esc(p.state)}</span> ${prInfo(d, p)}</span>`).join('');
-  const rows = STAGES.map(x => { const st = s.stages[x];
+  const rows = STAGES.map(x => { const st = stg(s, x);
     const sub = st.by_repo ? Object.entries(st.by_repo).map(([r,v]) => `${esc(r)}: ${esc(v.status)}${v.verdict?' ['+esc(v.verdict)+']':''}`).join('<br>') : '';
     const note = st.status==='running' && st.progress
       ? `<b>${esc(st.progress.msg)}</b>${st.progress.pct!=null?` <progress max="100" value="${st.progress.pct}"></progress>`:''} <span style="color:var(--mute)">${ago(st.progress.t)}</span>`
@@ -397,7 +410,7 @@ function renderDetailInner(d) {
     <div class="panel hero">
       <div class="head"><div class="name"><b>${esc(s.key)}</b>${esc(s.title)}</div><span><span class="badge s-${s.status}">${esc(s.status)}</span>${canArchive ? '<button class="arch" title="Pack this finished run\'s files into one archive" onclick="archiveAct(\'archive\')">Archive</button>' : ''}${s.archive ? '<button class="arch" title="Restore this run\'s files from the archive" onclick="archiveAct(\'unarchive\')">Unarchive</button>' : ''}</span></div>
       <div class="meta">${jiraMeta(s)}</div>
-      <div class="meta"><span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}${fups}</div>
+      <div class="meta">${tierChips(s)}<span>profile ${esc(s.profile)}</span><span>repos ${esc((s.meta.repos||[]).join(', ')||'?')}</span><span>branch ${esc(s.meta.branch||'-')}</span>${prs}${fups}</div>
       ${mismatch(s) ? `<div class="mismatch">${esc(mismatch(s))}</div>` : ''}
       ${pipe(s, true)}
     </div>
@@ -521,6 +534,34 @@ function setStamp(state) {
   const html = chips.join('');
   if (html !== stampHtml) { stampHtml = html; document.getElementById('status').innerHTML = html; }
 }
+// ---- AWS SSO login: the server runs `aws sso login --no-browser`; we show the link and code it prints.
+let sso = null, ssoTimer = null, ssoProfile = '';
+async function ssoLoad() {
+  try { sso = await get('/api/sso'); } catch { sso = null; }
+  renderSso();
+  clearTimeout(ssoTimer);
+  if (sso && sso.state === 'waiting') ssoTimer = setTimeout(ssoLoad, 2000);
+}
+function renderSso() {
+  const el = document.getElementById('sso'); if (!el) return;
+  if (!sso) { el.innerHTML = ''; return; }
+  const profs = sso.profiles || [], waiting = sso.state === 'waiting';
+  if (!ssoProfile || !profs.includes(ssoProfile)) ssoProfile = sso.defaultProfile || profs[0] || '';
+  let msg = '';
+  if (waiting) msg = (sso.url ? `<a href="${esc(sso.url)}" target="_blank" rel="noopener">Open the sign-in page</a>` : 'Starting') + (sso.code ? ` code <code>${esc(sso.code)}</code> <button data-copycode="${esc(sso.code)}">Copy</button>` : '');
+  else if (sso.state === 'ok') msg = '<span class="s-done">Signed in</span>';
+  else if (sso.state === 'failed') msg = `<span class="s-failed">${esc(clip(sso.message || 'Login failed', 120))}</span>`;
+  const html = (profs.length > 1 ? `<select id="ssoprof" ${waiting ? 'disabled' : ''}>${profs.map(n => `<option${n === ssoProfile ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` : '') +
+    `<button id="ssobtn" ${waiting ? 'disabled' : ''} title="Runs aws sso login --no-browser on this machine">AWS SSO login</button>${msg}`;
+  if (html === el.dataset.html) return; el.dataset.html = html; el.innerHTML = html;
+  const sel = document.getElementById('ssoprof'); if (sel) sel.onchange = () => { ssoProfile = sel.value; };
+  document.getElementById('ssobtn').onclick = async () => {
+    try { const r = await fetch('/api/sso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profs.length > 1 ? { profile: ssoProfile } : {}) }); sso = { ...sso, ...(await r.json()) }; } catch { /* shown on the next poll */ }
+    ssoLoad();
+  };
+  el.querySelectorAll('[data-copycode]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copycode); const o = b.textContent; b.textContent = 'Copied'; setTimeout(() => b.textContent = o, 1200); });
+}
+ssoLoad();
 // ---- rules page: the rule registry (rules/*.md) with title and summary, full text on expand
 let rulesData = null, rf = { q: '', kind: 'all', topic: '', group: 'topic', open: {}, row: {} };
 const mdLite = (s) => String(s || '').split(/\n\s*\n/).map(p => '<p>' + esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>') + '</p>').join('');

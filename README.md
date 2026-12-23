@@ -48,6 +48,7 @@ Work happens in worktrees under `~/.ergon/work/<KEY>/<repo>`; your checkouts are
 - Archiving: finished (`done`) runs with no open follow-up PR can be archived. `ergon archive KEY` (or the Archive button on the run page) packs everything but `state.json` into `<run>/archive.tar.gz` and deletes the originals; the run stays in the list and the page says whether it was archived manually or automatically after N days. An archived run is read-only until `ergon unarchive KEY` (or the Unarchive button) restores it. The dashboard server archives runs not updated for `ERGON_ARCHIVE_DAYS` days (default 30, `0` disables) shortly after start and every 6 hours. Worktrees are separate and are removed at resolve.
 - The dashboard server polls GitHub through `gh` every 30 seconds (`ERGON_PR_POLL_SEC`, `0` disables) for each open PR of an unfinished run and shows review state, check results and conflicts on the PR chips. It caches that in `<run>/prstatus.json` for display only: the dashboard never writes state. The session records merges and refreshes follow-up PRs (`ergon watch`, `ergon followups KEY --refresh`).
 
+- AWS SSO: the header has an "AWS SSO login" button (`lib/sso.js`). It runs `aws sso login --no-browser` (fixed arguments, no shell, 5 minute limit, one at a time; `--profile` only for a profile with sso settings in `~/.aws/config`), shows the sign-in link and code, then "Signed in". It never reads credentials.
 - Live updates over server-sent events (file watcher), with a slow poll as fallback. Header shows live/reconnecting.
 - Sub-agents report milestones with `ergon progress KEY <stage> [--repo R] [--pct N] "msg"`; the dashboard shows them on running stages.
 - `state.json` writes are serialized by a lock (`lib/lock.js`), so parallel per-repo agents and the dashboard cannot lose updates.
@@ -81,4 +82,4 @@ The dashboard's Rules tab shows title and summary compactly with the full text o
 
 ## Tests
 
-`node --test tests/ergon.test.js` runs the CLI gates (plan and test gates, the local-stack rule, follow-up PRs, push refusals) in a scratch `ERGON_HOME`. No network and no real remotes.
+`node --test tests/*.test.js` runs the CLI gates (plan and test gates, the local-stack rule, follow-up PRs, push refusals) in a scratch `ERGON_HOME`. No network and no real remotes.
